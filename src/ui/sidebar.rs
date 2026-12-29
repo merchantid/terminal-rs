@@ -476,7 +476,7 @@ impl Workspace {
                     .child(icon(name).size_4())
                     .on_click(move |_, _, cx| look(None, Some(key.to_string()), cx))
             });
-            div().w(px(240.)).child(div().flex().flex_wrap().gap_1().child(none).children(colors)).child(div().mt_3().flex().flex_wrap().children(icons))
+            div().w(px(268.)).child(div().flex().flex_wrap().gap_1().child(none).children(colors)).child(div().mt_3().flex().flex_wrap().children(icons))
         })
     }
 

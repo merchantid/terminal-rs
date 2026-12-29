@@ -177,7 +177,7 @@ impl TerminalView {
 
     // ---- keyboard ----------------------------------------------------------------------
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         // Option is Meta, as it was under xterm: Alt-B/F move by word in every shell.
         if let Some(sequence) = to_esc_str(&event.keystroke, self.mode(), true) {
             self.marked = None;

@@ -607,6 +607,22 @@ impl Workspace {
         }
     }
 
+    /// A key nobody took — focus was left on a button or a closed popover. It was meant for
+    /// the terminal, so it goes there, and so does the focus.
+    fn stray_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page.is_some() || window.has_focused_input(cx) {
+            return;
+        }
+        let active = self.store.read(cx).active;
+        if let Some(view) = active.and_then(|id| self.views.get(&id)).cloned()
+            && !view.focus_handle(cx).is_focused(window)
+        {
+            window.focus(&view.focus_handle(cx), cx);
+            view.update(cx, |view, cx| view.key_down(event, window, cx));
+            cx.stop_propagation();
+        }
+    }
+
     /// The tabs on the strip: the terminals filed with the one on screen.
     fn tab_ids(&self, cx: &App) -> Vec<i64> {
         let store = self.store.read(cx);
@@ -833,6 +849,13 @@ impl Workspace {
                     Some(field) => div().w(px(112.)).child(field),
                     None => div().max_w(px(160.)).truncate().child(title.clone()),
                 })
+                .when(!running, |el| {
+                    el.child(row_button(("tab-restart", id as u64), "play", "Restart", t).on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.restart(id, window, cx);
+                    })))
+                    .pr(px(22.))
+                })
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     if event.click_count() >= 2 {
                         this.start_rename(RenameTarget::Terminal(id), window, cx);
@@ -846,12 +869,6 @@ impl Workspace {
                         .right(px(2.))
                         .flex()
                         .items_center()
-                        .when(!running, |el| {
-                            el.child(row_button(("tab-restart", id as u64), "play", "Restart", t).bg(t.hover).on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.restart(id, window, cx);
-                            })))
-                        })
                         .child(row_button(("tab-close", id as u64), "x", "Close", t).bg(t.hover).invisible().group_hover("tab", |s| s.visible()).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -1121,6 +1138,7 @@ impl Render for Workspace {
             .text_color(t.text)
             .font_weight(gpui::FontWeight(weight.clamp(300., 600.)))
             .capture_key_down(cx.listener(Self::digit_keys))
+            .on_key_down(cx.listener(Self::stray_key))
             .on_mouse_move(cx.listener(Self::drag))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.drop_resize(cx)))
             .on_action(cx.listener(|this, _: &NewTerminal, window, cx| this.open_terminal(this.active_project, None, window, cx)))
