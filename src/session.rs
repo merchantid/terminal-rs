@@ -31,7 +31,6 @@ pub enum Event {
     Wakeup,
     Hook(HookEvent),
     Ports(Vec<u16>),
-    Title(String),
     Clipboard(String),
     Exit(i32),
 }
@@ -85,7 +84,6 @@ impl EventListener for Listener {
                 let size = *self.window.lock().unwrap();
                 drop(self.input.send(format(size).into_bytes()));
             }
-            TermEvent::Title(title) => drop(self.events.send_blocking((self.id, Event::Title(title)))),
             TermEvent::ClipboardStore(_, text) => drop(self.events.send_blocking((self.id, Event::Clipboard(text)))),
             _ => {}
         }

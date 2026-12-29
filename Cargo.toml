@@ -19,6 +19,11 @@ anyhow = "1"
 memchr = "2"
 async-channel = "2"
 
+[features]
+# Dev only: lets the app render its own window to a PNG (`TERMINAL_RS_SHOT=out.png`), for
+# checking the UI on machines where screen recording is not allowed.
+shot = ["gpui/test-support", "gpui_platform/test-support"]
+
 [profile.dev]
 debug = "line-tables-only"
 
