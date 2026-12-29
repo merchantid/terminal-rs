@@ -5,7 +5,7 @@
 
 use crate::history::{self, Finished};
 use crate::hook::HookEvent;
-use crate::projects::{self, Ports, Preset, PresetStep, Project};
+use crate::projects::{self, Ports, Preset, Project};
 use crate::session::{self, Event, Session, Spawn, title_for};
 use crate::settings::Settings;
 use crate::{db, hook, paths};
@@ -152,6 +152,8 @@ impl Store {
                 let Some(done) = history::record_exit(&self.conn, &mut session.pending, code) else { return };
                 let title = session.title.clone();
                 self.announce(id, &title, done, cx);
+                // The history lists on screen are now one command behind.
+                cx.notify();
                 // A command just ran, so the tree may have changed under it.
                 self.refresh_git(cx);
             }
@@ -355,17 +357,6 @@ impl Store {
     }
 
     // ---- presets -----------------------------------------------------------------------
-
-    pub fn save_preset(&mut self, id: Option<i64>, project_id: i64, name: &str, steps: &[PresetStep], cx: &mut Context<Self>) {
-        let result = projects::save_preset(&mut self.conn, id, project_id, name, steps);
-        self.report(result, cx);
-        self.changed(cx);
-    }
-
-    pub fn delete_preset(&mut self, id: i64, cx: &mut Context<Self>) {
-        projects::delete_preset(&self.conn, id);
-        self.changed(cx);
-    }
 
     /// One click, several terminals. Steps run *in sequence* and each tab appears as its
     /// step starts — the difference between the app feeling quick and feeling hung.

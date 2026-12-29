@@ -112,7 +112,7 @@ pub struct Session {
     input: mpsc::Sender<Vec<u8>>,
     window: Arc<Mutex<WindowSize>>,
     master: Option<Box<dyn MasterPty + Send>>,
-    pid: Option<i32>,
+    pub pid: Option<i32>,
     exited: Arc<AtomicBool>,
 }
 
@@ -505,11 +505,15 @@ mod tests {
         live.until(5, "preexec", |e| matches!(e, Event::Hook(HookEvent::Cmd(_))));
         std::thread::sleep(Duration::from_millis(300));
         let pid = live.session.pid.unwrap();
+        // `pgrep -s` does not exist on macOS, so collect the jobs while their parent is still alive.
+        let out = std::process::Command::new("pgrep").args(["-P", &pid.to_string()]).output().unwrap();
+        let jobs: Vec<i32> = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect();
+        assert_eq!(jobs.len(), 2, "expected both sleeps under the shell: {jobs:?}");
         live.session.close();
         live.until(5, "shell gone", |e| matches!(e, Event::Exit(_)));
-        std::thread::sleep(Duration::from_millis(200));
-        // Nothing left in the session the shell led — neither job survived the hangup.
-        let left = std::process::Command::new("pgrep").args(["-s", &pid.to_string()]).output().unwrap();
-        assert!(left.stdout.is_empty(), "survivors: {}", String::from_utf8_lossy(&left.stdout));
+        std::thread::sleep(Duration::from_millis(300));
+        for job in jobs {
+            assert_ne!(unsafe { libc::kill(job, 0) }, 0, "job {job} survived the close");
+        }
     }
 }

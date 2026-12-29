@@ -64,7 +64,6 @@ pub struct TerminalView {
 }
 
 pub struct Search {
-    pub query: String,
     matches: Vec<Match>,
     pub current: usize,
 }
@@ -127,6 +126,12 @@ impl TerminalView {
             search: None,
             _subscriptions: subscriptions,
         })
+    }
+
+    /// `None` when the session is already gone — it closed between the event and now.
+    pub fn new_entity(store: Entity<Store>, id: i64, window: &mut Window, cx: &mut App) -> Option<Entity<Self>> {
+        store.read(cx).session(id)?;
+        Some(cx.new(|cx| Self::new(store, id, window, cx).expect("session checked above")))
     }
 
     fn mode(&self) -> TermMode {
@@ -205,6 +210,10 @@ impl TerminalView {
 
     /// Cmd-K: drop the scrollback and let the shell redraw its prompt on a clean screen.
     fn clear(&mut self, _: &Clear, _: &mut Window, cx: &mut Context<Self>) {
+        self.clear_screen(cx);
+    }
+
+    pub fn clear_screen(&mut self, cx: &mut Context<Self>) {
         {
             use alacritty_terminal::vte::ansi::{ClearMode, Handler};
             let mut term = self.term.lock();
@@ -373,7 +382,7 @@ impl TerminalView {
             }
             drop(term);
             let current = matches.len().saturating_sub(1);
-            self.search = Some(Search { query: query.to_string(), matches, current });
+            self.search = Some(Search { matches, current });
             self.show_match(cx);
         }
         cx.notify();
@@ -487,7 +496,7 @@ impl Render for TerminalView {
             .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_scroll_wheel(cx.listener(Self::scroll_wheel))
+            .on_scroll(cx.listener(Self::scroll_wheel))
             .child(element)
     }
 }

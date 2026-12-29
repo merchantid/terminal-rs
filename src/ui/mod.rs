@@ -1,2 +1,9 @@
+pub mod commands;
+pub mod import;
 pub mod keys;
+pub mod open;
+pub mod settings_view;
+pub mod sidebar;
 pub mod terminal;
+pub mod theme;
+pub mod workspace;

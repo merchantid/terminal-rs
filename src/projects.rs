@@ -315,10 +315,6 @@ pub fn save_preset(conn: &mut Connection, id: Option<i64>, project_id: i64, name
     Ok(id)
 }
 
-pub fn delete_preset(conn: &Connection, id: i64) {
-    let _ = conn.execute("DELETE FROM preset WHERE id = ?1", [id]);
-}
-
 // ---- folder browser (the Open page) ----------------------------------------------------
 
 /// Directories only, no recursion: the Open page exists to pick a working directory.
