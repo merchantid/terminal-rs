@@ -102,8 +102,7 @@ impl TerminalView {
             loop {
                 cx.background_executor().timer(BLINK).await;
                 let alive = this.update_in(cx, |this, window, cx| {
-                    // A self-portrait must not catch the cursor mid-blink.
-                    if !cfg!(feature = "shot") && this.focus.is_focused(window) && window.is_window_active() {
+                    if this.focus.is_focused(window) && window.is_window_active() {
                         this.cursor_on = !this.cursor_on;
                         cx.notify();
                     }
@@ -464,7 +463,7 @@ impl Render for TerminalView {
             font_size: px(settings.font_size.clamp(8.0, 40.0)),
             marked: self.marked.clone(),
             matches: self.search.as_ref().map(|s| (s.matches.clone(), s.current)),
-            focused: cfg!(feature = "shot") || self.focus.is_focused(window),
+            focused: self.focus.is_focused(window),
             cursor_on: self.cursor_on,
         };
         div()
