@@ -272,21 +272,12 @@ impl Workspace {
             2 => shown.sort_by_key(|i| std::cmp::Reverse(count(all[*i].id))),
             _ => {}
         }
-        let for_extra = this.clone();
-        let extra = move || { let this = &for_extra; vec![
-            item(this, "Add project", |this, window, cx| {
-                if let Some(id) = this.store.update(cx, |store, cx| store.create_project("New project", cx)) {
-                    this.start_rename(RenameTarget::Project(id), window, cx);
-                }
-            })
-            .icon(icon("plus")),
-            item(this, "Add folder…", |this, window, cx| this.open_import(None, window, cx)).icon(icon("folder-plus")),
-        ] };
+        let extra = Vec::new;
         let header = self.panel_header(SidebarPanel::Project, shown.len(), all.len(), None, extra, cx);
 
         let mut list: Vec<AnyElement> = Vec::new();
         if all.is_empty() {
-            list.push(empty("No projects yet. Create a group from the “…” menu above, then add folders to it.", t).into_any_element());
+            list.push(empty("No projects yet. Add one from the + button above, then add folders to it.", t).into_any_element());
         }
         for index in shown {
             let p = &all[index];
@@ -327,7 +318,6 @@ impl Workspace {
                     )
                     .child(self.decor(p, t))
                     .child(name)
-                    .when(index < 9, |el| el.child(div().text_size(fs(9.)).text_color(t.faint).child(format!("⌃{}", index + 1))))
                     .when(running > 0, |el| el.child(div().text_size(fs(10.)).text_color(t.ok).child(running.to_string())))
                     .when_some(first_preset, |el, (preset, preset_name, _)| {
                         el.child(on_hover(row_button(("project-run", id as u64), "play", &format!("Run {preset_name}"), t)).on_click(cx.listener(move |this, _, _, cx| {

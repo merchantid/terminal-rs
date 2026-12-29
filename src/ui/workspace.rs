@@ -478,6 +478,14 @@ impl Workspace {
         }
     }
 
+    /// A new project, shown where it lives and ready to be named.
+    pub fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_panel(SidebarPanel::Project, window, cx);
+        if let Some(id) = self.store.update(cx, |store, cx| store.create_project("New project", cx)) {
+            self.start_rename(RenameTarget::Project(id), window, cx);
+        }
+    }
+
     pub fn set_panel(&mut self, panel: SidebarPanel, window: &mut Window, cx: &mut Context<Self>) {
         self.page = None;
         let placeholder = filter_placeholder(panel);
@@ -829,7 +837,17 @@ impl Workspace {
                         .when(self.future.is_empty(), |el| el.opacity(0.35))
                         .on_click(cx.listener(|this, _, window, cx| this.go_back(true, window, cx))),
                 )
-                .child(bar_button("new-group", "plus", "New group  ⌘N", t).on_click(cx.listener(|this, _, window, cx| this.new_group(window, cx))))
+                .child({
+                    let this = cx.entity().downgrade();
+                    div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(Button::new("add").ghost().small().icon(icon("plus")).tooltip("Add").dropdown_menu(
+                        move |menu, _, _| {
+                            menu.min_w(px(200.))
+                                .item(item(&this, "Add group  ⌘N", |this, window, cx| this.new_group(window, cx)).icon(icon("plus")))
+                                .item(item(&this, "Add project", |this, window, cx| this.add_project(window, cx)).icon(icon("folders")))
+                                .item(item(&this, "Add folder…", |this, window, cx| this.open_import(None, window, cx)).icon(icon("folder-plus")))
+                        },
+                    ))
+                })
                 .child(div().w(px(1.)).h_4().bg(t.border))
                 .child(track)
                 .child(search)
