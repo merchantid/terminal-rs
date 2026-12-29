@@ -59,7 +59,7 @@ fn main() {
                 shell.push(MenuItem::action(SHORTCUTS[$index].0, $action));
             )*};
         }
-        shortcuts!(0 => w::NewTerminal, 1 => w::CloseTerminal, 2 => w::RestartTerminal, 3 => w::PinTerminal, 4 => w::CommandHistory,
+        shortcuts!(0 => w::NewTerminal, 10 => w::NewGroup, 1 => w::CloseTerminal, 2 => w::RestartTerminal, 3 => w::PinTerminal, 4 => w::CommandHistory,
             5 => w::FindInTerminal, 6 => w::ToggleSidebar, 7 => w::ToggleInspector, 8 => w::OpenFolder);
         keys.push(KeyBinding::new(SHORTCUTS[9].1, w::OpenSettings, Some("Workspace")));
         cx.bind_keys(keys);

@@ -19,7 +19,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Sizable as _, StyledExt as _};
 
-const SORTS: [&[&str]; 4] = [&["Recent", "Name", "Status", "Project"], &["Manual", "Name", "Terminal count"], &["Recent", "Name"], &["Recent", "Name"]];
+const SORTS: [&[&str]; 4] = [&["Created", "Name", "Status"], &["Manual", "Name", "Terminal count"], &["Recent", "Name"], &["Recent", "Name"]];
 
 fn panel_index(panel: SidebarPanel) -> usize {
     match panel {
@@ -148,17 +148,53 @@ impl Workspace {
         let this = cx.entity().downgrade();
         let query = self.filter.read(cx).value().to_lowercase();
         let all = self.terms(cx);
-        let active = self.store.read(cx).active;
-        let mut shown: Vec<Term> = all.iter().filter(|s| query.is_empty() || s.title.to_lowercase().contains(&query) || s.cwd.to_lowercase().contains(&query)).cloned().collect();
-        let name_of = |id: Option<i64>| id.and_then(|id| self.store.read(cx).project(id)).map(|p| p.name.to_lowercase()).unwrap_or_else(|| "~".into());
-        match self.sorts[0] {
-            1 => shown.sort_by_key(|s| s.title.to_lowercase()),
-            2 => shown.sort_by_key(|s| (!s.running, -s.id)),
-            3 => shown.sort_by_key(|s| (name_of(s.project), -s.id)),
-            _ => shown.sort_by_key(|s| -s.id),
+        // One row per group; the tab it would show stands for it.
+        struct Row {
+            id: i64,
+            name: String,
+            count: usize,
+            running: bool,
+            unread: bool,
+            on: bool,
+            shown: Term,
         }
-        let extra = move || vec![item(&this, "New terminal  ⌘T", |this, window, cx| this.open_terminal(this.active_project, None, window, cx))];
-        let header = self.panel_header(SidebarPanel::Active, shown.len(), all.len(), None, extra, cx);
+        let (rows, total) = {
+            let store = self.store.read(cx);
+            let active = store.active_session().map(|s| s.group_id);
+            let rows: Vec<Row> = store
+                .groups
+                .iter()
+                .filter_map(|g| {
+                    let ids: Vec<i64> = store.sessions.iter().filter(|s| s.group_id == g.id).map(|s| s.id).collect();
+                    let shown = all.iter().find(|s| Some(s.id) == store.group_tab(g.id))?.clone();
+                    let name = store.group_name(g.id);
+                    let hit = query.is_empty() || name.to_lowercase().contains(&query) || all.iter().any(|s| ids.contains(&s.id) && (s.title.to_lowercase().contains(&query) || s.cwd.to_lowercase().contains(&query)));
+                    hit.then(|| Row {
+                        id: g.id,
+                        name,
+                        count: ids.len(),
+                        running: all.iter().any(|s| ids.contains(&s.id) && s.running),
+                        unread: ids.iter().any(|id| self.unread.contains(id)),
+                        on: active == Some(g.id),
+                        shown,
+                    })
+                })
+                .collect();
+            (rows, store.groups.len())
+        };
+        let mut shown = rows;
+        match self.sorts[0] {
+            1 => shown.sort_by_key(|g| g.name.to_lowercase()),
+            2 => shown.sort_by_key(|g| (!g.running, g.id)),
+            _ => {}
+        }
+        let extra = move || {
+            vec![
+                item(&this, "New group  ⌘N", |this, window, cx| this.new_group(window, cx)),
+                item(&this, "New terminal  ⌘T", |this, window, cx| this.open_terminal(this.active_project, None, window, cx)),
+            ]
+        };
+        let header = self.panel_header(SidebarPanel::Active, shown.len(), total, None, extra, cx);
 
         let mut list: Vec<AnyElement> = Vec::new();
         // Bookmarks whose terminal is closed: one click from being open again, same folder.
@@ -180,44 +216,44 @@ impl Workspace {
             list.push(div().h(px(1.)).my_2().bg(t.border).into_any_element());
         }
         if shown.is_empty() {
-            list.push(empty(if query.is_empty() { "No terminals yet." } else { "No matching terminals." }, t).into_any_element());
+            list.push(empty(if query.is_empty() { "No groups yet." } else { "No matching groups." }, t).into_any_element());
         }
-        for s in shown {
-            let id = s.id;
-            let starred = self.is_bookmarked(id);
-            let title = match self.rename_field(RenameTarget::Terminal(id), cx) {
+        for g in shown {
+            let id = g.id;
+            let name = match self.rename_field(RenameTarget::Group(id), cx) {
                 Some(field) => field,
-                None => div().truncate().text_size(fs(12.)).child(s.title.clone()).into_any_element(),
+                None => div().truncate().text_size(fs(12.)).child(g.name.clone()).into_any_element(),
             };
+            let status = if g.unread { t.brand } else if g.running { t.ok } else { status_color(g.shown.exit, t) };
             list.push(
-                row(("term", id as u64), active == Some(id), t)
-                    .child(dot(status_color(s.exit, t)))
-                    .child(div().flex_1().min_w_0().child(title).child(self.where_line(s.project, &s.cwd, t, cx)))
-                    .when(!s.running, |el| {
-                        el.child(row_button(("term-restart", id as u64), "play", "Restart", t).on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.restart(id, window, cx);
-                        })))
-                    })
-                    .child(
-                        on_hover(row_button(("term-pin", id as u64), "star", "Pin", t)).when(starred, |el| el.visible().text_color(t.pinned)).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle_bookmark(id, cx);
-                            },
-                        )),
-                    )
-                    .child(on_hover(row_button(("term-close", id as u64), "x", "Close", t)).on_click(cx.listener(move |this, _, _, cx| {
+                row(("group", id as u64), g.on, t)
+                    .child(dot(status))
+                    .child(div().flex_1().min_w_0().child(name).child(self.where_line(g.shown.project, &g.shown.cwd, t, cx)))
+                    .when(g.count > 1, |el| el.child(div().flex_none().text_size(fs(10.5)).text_color(t.faint).child(g.count.to_string())))
+                    .child(on_hover(row_button(("group-close", id as u64), "x", "Close group", t)).on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.close(id, cx);
+                        this.close_group(id, window, cx);
                     })))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         if event.click_count() >= 2 {
-                            this.start_rename(RenameTarget::Terminal(id), window, cx);
+                            this.start_rename(RenameTarget::Group(id), window, cx);
                         } else {
-                            this.select(id, window, cx);
+                            this.select_group(id, window, cx);
                         }
                     }))
+                    .into_any_element(),
+            );
+        }
+        if query.is_empty() {
+            list.push(
+                row("group-new", false, t)
+                    .text_size(fs(12.))
+                    .text_color(t.muted)
+                    .child(icon("plus").size_3())
+                    .child("New group")
+                    .child(div().flex_1())
+                    .child(div().text_size(fs(10.5)).text_color(t.faint).child("⌘N"))
+                    .on_click(cx.listener(|this, _, window, cx| this.new_group(window, cx)))
                     .into_any_element(),
             );
         }

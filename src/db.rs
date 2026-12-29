@@ -86,7 +86,19 @@ CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 "#;
 
 /// Run in order, once each. The version is SQLite's own `user_version`.
-const MIGRATIONS: &[&str] = &[SCHEMA_V1];
+/// A group is what a sidebar row is: a named set of terminals, shown as the tab strip. Its
+/// open tabs are respawned at boot, so quitting does not lose the arrangement.
+const SCHEMA_V2: &str = r#"
+CREATE TABLE grp (
+  id          INTEGER PRIMARY KEY,
+  name        TEXT,
+  active_tab  INTEGER,
+  created_at  INTEGER NOT NULL
+);
+ALTER TABLE tab ADD COLUMN grp_id INTEGER REFERENCES grp(id) ON DELETE SET NULL;
+"#;
+
+const MIGRATIONS: &[&str] = &[SCHEMA_V1, SCHEMA_V2];
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
@@ -111,10 +123,10 @@ fn init(mut conn: Connection) -> Result<Connection> {
     Ok(conn)
 }
 
-/// A PTY does not survive the process that opened it, so whatever the log still calls open
-/// was closed by the last quit. Left alone it would sit in History claiming to be live.
+/// An open tab in a group is restored at boot. One without a group has nothing to come back
+/// to; left alone it would sit in History claiming to be live.
 pub fn close_stale_tabs(conn: &Connection) {
-    let _ = conn.execute("UPDATE tab SET closed_at = ?1 WHERE closed_at IS NULL", [crate::paths::now_ms()]);
+    let _ = conn.execute("UPDATE tab SET closed_at = ?1 WHERE closed_at IS NULL AND grp_id IS NULL", [crate::paths::now_ms()]);
 }
 
 pub fn get_setting(conn: &Connection, key: &str) -> Option<String> {

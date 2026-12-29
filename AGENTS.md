@@ -7,6 +7,7 @@ Port Rust dari `~/project/terminal` (Bun + Svelte). Tujuan, berurutan: **stabil 
 - **Satu proses.** Tidak ada server, tidak ada soket, tidak ada mode browser.
 - `Store` (entity GPUI, `store.rs`) satu-satunya pemilik SQLite dan semua sesi. UI membaca darinya dan memanggil metodenya; UI tidak pernah membuka basis data sendiri.
 - Id sesi == id baris `tab`.
+- **Baris sidebar = group, tab = terminal di dalamnya.** `tab.grp_id` menunjuk group-nya; group hilang bersama tab terakhirnya. Tab yang masih terbuka di sebuah group **dihidupkan lagi saat boot** (id, judul, folder sama; shell baru, scrollback tidak ikut) — karena itu `shutdown` tidak menutup baris `tab`.
 - Tiga thread per sesi (baca PTY, tulis PTY, tunggu keluar). Flag `dirty` menggabungkan wakeup — `cat` berkas besar tidak boleh menghasilkan satu repaint per chunk.
 - Hanya terminal aktif yang ada di pohon elemen; yang lain tetap hidup di `Store` tanpa dilukis.
 - **Kunci `Term` jangan dipegang selama melukis.** Salin yang terlihat, lepas kunci, baru lukis.

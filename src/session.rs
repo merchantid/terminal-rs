@@ -94,6 +94,7 @@ pub struct Session {
     /// Also the row id in the `tab` log.
     pub id: i64,
     pub project_id: Option<i64>,
+    pub group_id: i64,
     pub title: String,
     /// A title the reader typed. `cd` must not overwrite it.
     pub title_pinned: bool,
@@ -119,6 +120,7 @@ pub struct Session {
 pub struct Spawn<'a> {
     pub id: i64,
     pub project_id: Option<i64>,
+    pub group_id: i64,
     pub title: String,
     pub cwd: &'a str,
     pub shell: &'a str,
@@ -252,6 +254,7 @@ impl Session {
         Ok(Session {
             id,
             project_id: o.project_id,
+            group_id: o.group_id,
             title: o.title,
             title_pinned: false,
             cwd: o.cwd.to_string(),
@@ -438,6 +441,7 @@ mod tests {
             let session = Session::spawn(Spawn {
                 id: 1,
                 project_id: None,
+                group_id: 0,
                 title: "t".into(),
                 cwd: "/tmp",
                 shell: "/bin/zsh",

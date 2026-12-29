@@ -33,6 +33,7 @@ actions!(
     workspace,
     [
         NewTerminal,
+        NewGroup,
         CloseTerminal,
         RestartTerminal,
         PinTerminal,
@@ -48,7 +49,7 @@ actions!(
 
 /// The shortcuts, once: the key bindings, the native menu and the Settings list are all
 /// built from this, so they cannot drift apart.
-pub const SHORTCUTS: [(&str, &str, &str); 10] = [
+pub const SHORTCUTS: [(&str, &str, &str); 11] = [
     ("New Terminal", "cmd-t", "⌘T"),
     ("Close Terminal", "cmd-w", "⌘W"),
     ("Restart Terminal", "cmd-r", "⌘R"),
@@ -59,6 +60,7 @@ pub const SHORTCUTS: [(&str, &str, &str); 10] = [
     ("Right Panel", "cmd-i", "⌘I"),
     ("Open Folder…", "cmd-o", "⌘O"),
     ("Settings…", "cmd-,", "⌘,"),
+    ("New Group", "cmd-n", "⌘N"),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -71,6 +73,7 @@ pub enum Page {
 pub enum RenameTarget {
     Terminal(i64),
     Project(i64),
+    Group(i64),
 }
 
 pub struct Rename {
@@ -98,6 +101,8 @@ pub struct Workspace {
     past: Vec<i64>,
     future: Vec<i64>,
     shown: Option<i64>,
+    /// Terminals where a command finished while nobody was looking. Marks the tab and its group.
+    pub unread: std::collections::HashSet<i64>,
     jumping: bool,
     pub active_project: Option<i64>,
     pub filter: Entity<InputState>,
@@ -177,6 +182,7 @@ impl Workspace {
             past: Vec::new(),
             future: Vec::new(),
             shown: None,
+            unread: Default::default(),
             jumping: false,
             active_project: None,
             filter,
@@ -201,7 +207,7 @@ impl Workspace {
         }
         // An empty window is a dead end; the first launch should already be a prompt.
         if this.views.is_empty() {
-            this.store.update(cx, |store, cx| store.open_terminal(None, "", "", cx));
+            this.store.update(cx, |store, cx| store.open_terminal(None, None, "", "", cx));
         }
         this.store_changed(window, cx);
         this
@@ -228,6 +234,7 @@ impl Workspace {
             }
             StoreEvent::Removed(id) => {
                 self.views.remove(id);
+                self.unread.remove(id);
                 self.past.retain(|p| p != id);
                 self.future.retain(|p| p != id);
             }
@@ -238,6 +245,7 @@ impl Workspace {
                 if active && self.page.is_none() && self.store.read(cx).active == Some(*session) {
                     return;
                 }
+                self.unread.insert(*session);
                 let (this, id) = (cx.entity().downgrade(), *session);
                 let note = Notification::new()
                     .title(title.clone())
@@ -280,6 +288,9 @@ impl Workspace {
             }
             self.jumping = false;
             self.shown = active;
+            if let Some(id) = active {
+                self.unread.remove(&id);
+            }
             if let Some(project) = active.and_then(|id| self.store.read(cx).session(id)).and_then(|s| s.project_id) {
                 self.active_project = Some(project);
             }
@@ -373,9 +384,49 @@ impl Workspace {
 
     pub fn open_terminal_at(&mut self, project: Option<i64>, cwd: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.page = None;
-        self.store.update(cx, |store, cx| store.open_terminal(project, cwd, title, cx));
+        // A new terminal is a new tab in the group on screen.
+        self.store.update(cx, |store, cx| store.open_terminal(project, store.active_session().map(|s| s.group_id), cwd, title, cx));
         self.focus_terminal(window, cx);
         cx.notify();
+    }
+
+    pub fn new_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = None;
+        self.store.update(cx, |store, cx| store.open_terminal(None, None, "", "", cx));
+        self.focus_terminal(window, cx);
+        cx.notify();
+    }
+
+    pub fn select_group(&mut self, group: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = None;
+        self.store.update(cx, |store, cx| store.activate_group(group, cx));
+        self.focus_terminal(window, cx);
+        cx.notify();
+    }
+
+    /// One terminal closes like a tab does. Several at once is worth a question first.
+    pub fn close_group(&mut self, group: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let (count, name) = {
+            let store = self.store.read(cx);
+            (store.sessions.iter().filter(|s| s.group_id == group).count(), store.group_name(group))
+        };
+        let store = self.store.clone();
+        if count < 2 {
+            return store.update(cx, |store, cx| store.close_group(group, cx));
+        }
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let store = store.clone();
+            alert
+                .title(format!("Close group “{name}”?"))
+                .description(format!("Its {count} terminals will be stopped."))
+                .confirm()
+                .ok_text("Close")
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    store.update(cx, |store, cx| store.close_group(group, cx));
+                    true
+                })
+        });
     }
 
     pub fn close(&mut self, id: i64, cx: &mut Context<Self>) {
@@ -533,6 +584,7 @@ impl Workspace {
             match target {
                 RenameTarget::Terminal(id) => store.session(id).map(|s| s.title.clone()),
                 RenameTarget::Project(id) => store.project(id).map(|p| p.name.clone()),
+                RenameTarget::Group(id) => Some(store.group_name(id)),
             }
         };
         let Some(current) = current else { return };
@@ -559,6 +611,7 @@ impl Workspace {
                 RenameTarget::Terminal(id) => store.rename_terminal(id, &text, cx),
                 RenameTarget::Project(id) if !text.is_empty() => store.rename_project(id, &text, cx),
                 RenameTarget::Project(_) => {}
+                RenameTarget::Group(id) => store.rename_group(id, &text, cx),
             });
         }
         self.focus_terminal(window, cx);
@@ -585,7 +638,7 @@ impl Workspace {
 
     // ---- keys -------------------------------------------------------------------------------
 
-    /// ⌘1–9 picks a tab, ⌃1–9 a project, ⌘⇧1–9 runs a preset. Read in the capture phase:
+    /// ⌘1–9 picks a tab, ⌃1–9 a group, ⌘⇧1–9 runs a preset. Read in the capture phase:
     /// the terminal would otherwise turn ⌃1 into a control byte.
     fn digit_keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (key, m) = (&event.keystroke.key, event.keystroke.modifiers);
@@ -597,8 +650,8 @@ impl Workspace {
             let tab = self.tab_ids(cx).get(n).copied();
             tab.map(|id| self.select(id, window, cx)).is_some()
         } else if m.control && !m.platform && !m.shift && !m.alt {
-            let project = self.store.read(cx).projects.get(n).map(|p| p.id);
-            project.map(|id| self.select_project(id, window, cx)).is_some()
+            let group = self.store.read(cx).groups.get(n).map(|g| g.id);
+            group.map(|id| self.select_group(id, window, cx)).is_some()
         } else {
             false
         };
@@ -623,11 +676,11 @@ impl Workspace {
         }
     }
 
-    /// The tabs on the strip: the terminals filed with the one on screen.
+    /// The tabs on the strip: the terminals of the group on screen.
     fn tab_ids(&self, cx: &App) -> Vec<i64> {
         let store = self.store.read(cx);
-        let scope = store.active_session().map(|s| s.project_id).unwrap_or(self.active_project);
-        store.sessions_of(scope).map(|s| s.id).collect()
+        let group = store.active_session().map(|s| s.group_id);
+        store.sessions.iter().filter(|s| Some(s.group_id) == group).map(|s| s.id).collect()
     }
 
     // ---- pieces -----------------------------------------------------------------------------
@@ -818,13 +871,17 @@ impl Workspace {
         let t = *cx.global::<Tok>();
         let store = self.store.read(cx);
         let active = store.active;
-        let scope = store.active_session().map(|s| s.project_id).unwrap_or(self.active_project);
-        let mark = scope.and_then(|id| store.project(id)).map(|p| (project_icon(p.icon.as_deref()), project_color(p, t)));
-        let rows: Vec<(i64, String, String, Hsla, bool)> =
-            store.sessions_of(scope).map(|s| (s.id, s.title.clone(), s.cwd.clone(), status_color(s.exit_code, t), s.running())).collect();
+        let group = store.active_session().map(|s| s.group_id);
+        let mark_of = |s: &crate::session::Session| s.project_id.and_then(|id| store.project(id)).map(|p| (project_icon(p.icon.as_deref()), project_color(p, t)));
+        let rows: Vec<_> = store
+            .sessions
+            .iter()
+            .filter(|s| Some(s.group_id) == group)
+            .map(|s| (s.id, s.title.clone(), mark_of(s), if self.unread.contains(&s.id) { t.brand } else { status_color(s.exit_code, t) }, s.running()))
+            .collect();
         let this = cx.entity().downgrade();
 
-        let tabs = rows.into_iter().enumerate().map(|(index, (id, title, _cwd, status, running))| {
+        let tabs = rows.into_iter().enumerate().map(|(index, (id, title, mark, status, running))| {
             let on = active == Some(id);
             let field = self.rename_field(RenameTarget::Terminal(id), cx);
             div()
@@ -905,7 +962,7 @@ impl Workspace {
                     .hover(|s| s.bg(t.hover).text_color(t.text))
                     .child(icon("plus").size(px(14.)))
                     .tooltip(tip("New terminal  ⌘T"))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_terminal(scope, None, window, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_terminal(this.active_project, None, window, cx))),
             )
     }
 
@@ -1142,6 +1199,7 @@ impl Render for Workspace {
             .on_mouse_move(cx.listener(Self::drag))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.drop_resize(cx)))
             .on_action(cx.listener(|this, _: &NewTerminal, window, cx| this.open_terminal(this.active_project, None, window, cx)))
+            .on_action(cx.listener(|this, _: &NewGroup, window, cx| this.new_group(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTerminal, _, cx| {
                 if let Some(id) = this.store.read(cx).active {
                     this.close(id, cx);
@@ -1180,7 +1238,7 @@ impl Render for Workspace {
 
 fn filter_placeholder(panel: SidebarPanel) -> &'static str {
     match panel {
-        SidebarPanel::Active => "Search terminals…",
+        SidebarPanel::Active => "Search groups…",
         SidebarPanel::Project => "Search projects…",
         SidebarPanel::Bookmark => "Search bookmarks…",
         SidebarPanel::History => "Search tabs…",
@@ -1284,7 +1342,10 @@ pub fn terminal_menu(this: WeakEntity<Workspace>, id: i64, with_rename: bool) ->
         let Some(workspace) = this.upgrade() else { return menu };
         let store = workspace.read(cx).store.read(cx);
         let Some(session) = store.session(id) else { return menu };
-        let (cwd, project, running, total) = (session.cwd.clone(), session.project_id, session.running(), store.sessions.len());
+        let (cwd, project, group, running) = (session.cwd.clone(), session.project_id, session.group_id, session.running());
+        let total = store.sessions.iter().filter(|s| s.group_id == group).count();
+        let groups: Vec<(i64, String)> = store.groups.iter().map(|g| (g.id, store.group_name(g.id))).collect();
+        let regrouping = this.clone();
         let projects: Vec<(i64, String)> = store.projects.iter().map(|p| (p.id, p.name.clone())).collect();
         let (cwd_new, cwd_copy, cwd_reveal) = (cwd.clone(), cwd.clone(), cwd);
         let moving = this.clone();
@@ -1301,6 +1362,12 @@ pub fn terminal_menu(this: WeakEntity<Workspace>, id: i64, with_rename: bool) ->
             .item(PopupMenuItem::new("Copy path").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(cwd_copy.clone()))))
             .item(PopupMenuItem::new("Reveal in Finder").on_click(move |_, _, cx| cx.reveal_path(std::path::Path::new(&cwd_reveal))))
             .separator()
+            .submenu("Move to group", window, cx, move |menu, _, _| {
+                let to = |target: Option<i64>, label: String| {
+                    item(&regrouping, label, move |this, _, cx| this.store.update(cx, |store, cx| store.move_to_group(id, target, cx))).checked(Some(group) == target)
+                };
+                groups.iter().fold(menu, |menu, (id, name)| menu.item(to(Some(*id), name.clone()))).separator().item(to(None, "New group".into()).disabled(total < 2))
+            })
             .submenu("Move to project", window, cx, move |menu, _, _| {
                 let to = |target: Option<i64>, label: String| {
                     item(&moving, label, move |this, _, cx| this.store.update(cx, |store, cx| store.move_terminal(id, target, cx))).checked(project == target)
@@ -1318,13 +1385,13 @@ pub fn terminal_menu(this: WeakEntity<Workspace>, id: i64, with_rename: bool) ->
             .item(item(&this, "Close terminal  ⌘W", move |this, _, cx| this.close(id, cx)))
             .item(
                 item(&this, "Close other terminals", move |this, _, cx| {
-                    let others: Vec<i64> = this.store.read(cx).sessions.iter().map(|s| s.id).filter(|other| *other != id).collect();
+                    let others: Vec<i64> = this.store.read(cx).sessions.iter().filter(|s| s.group_id == group && s.id != id).map(|s| s.id).collect();
                     others.into_iter().for_each(|other| this.close(other, cx));
                 })
                 .disabled(total < 2),
             )
             .item(item(&this, "Close all terminals", move |this, _, cx| {
-                let all: Vec<i64> = this.store.read(cx).sessions.iter().map(|s| s.id).collect();
+                let all: Vec<i64> = this.store.read(cx).sessions.iter().filter(|s| s.group_id == group).map(|s| s.id).collect();
                 all.into_iter().for_each(|other| this.close(other, cx));
             }))
     }

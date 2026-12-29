@@ -5,13 +5,13 @@
 
 use crate::history::{self, Finished};
 use crate::hook::HookEvent;
-use crate::projects::{self, Ports, Preset, Project};
+use crate::projects::{self, Group, Ports, Preset, Project};
 use crate::session::{self, Event, Session, Spawn, title_for};
 use crate::settings::Settings;
 use crate::{db, hook, paths};
 use gpui::{App, AppContext as _, AsyncApp, ClipboardItem, Context, EventEmitter, WeakEntity};
 use regex::Regex;
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -45,6 +45,8 @@ pub struct Store {
     pub settings: Settings,
     pub projects: Vec<Project>,
     pub presets: Vec<Preset>,
+    /// The sidebar rows. A session's `group_id` says which one's tab strip it is on.
+    pub groups: Vec<Group>,
     /// In the order they were opened. An exited session stays until it is closed: its exit
     /// code is why you are looking at it.
     pub sessions: Vec<Session>,
@@ -79,6 +81,7 @@ impl Store {
             settings: db::load_settings(&conn),
             projects: Vec::new(),
             presets: Vec::new(),
+            groups: Vec::new(),
             sessions: Vec::new(),
             active: None,
             ports: Ports::default(),
@@ -88,6 +91,7 @@ impl Store {
             events,
             git_checked: None,
         };
+        store.restore();
         store.reload();
         store.refresh_git(cx);
         Ok(store)
@@ -98,6 +102,86 @@ impl Store {
     fn reload(&mut self) {
         self.projects = projects::list_projects(&self.conn);
         self.presets = projects::list_presets(&self.conn);
+        projects::prune_groups(&self.conn);
+        self.groups = projects::list_groups(&self.conn);
+    }
+
+    /// Brings back the groups and tabs that were open at the last quit: same ids, titles
+    /// and folders, fresh shells. Scrollback is not kept — a PTY dies with its process.
+    // shortcut: every restored tab gets its shell at boot, spawn on first view if dozens of tabs make startup slow.
+    fn restore(&mut self) {
+        for (id, project, group, title, cwd) in projects::open_tabs(&self.conn) {
+            // The folder may be gone since; a shell at home beats a tab that cannot start.
+            let dir = if std::path::Path::new(&cwd).is_dir() { cwd.clone() } else { paths::home().to_string_lossy().into_owned() };
+            match self.spawn(id, project, group, title.clone(), &dir) {
+                Ok(mut session) => {
+                    session.title_pinned = title != title_for(&cwd, "");
+                    self.sessions.push(session);
+                }
+                Err(_) => projects::close_tab(&self.conn, id),
+            }
+        }
+        let last = db::get_setting(&self.conn, "active_tab").and_then(|id| id.parse().ok());
+        self.active = last.filter(|id| self.session(*id).is_some()).or(self.sessions.last().map(|s| s.id));
+    }
+
+    fn spawn(&self, id: i64, project_id: Option<i64>, group_id: i64, title: String, cwd: &str) -> anyhow::Result<Session> {
+        Session::spawn(Spawn { id, project_id, group_id, title, cwd, shell: &session::default_shell(), store: &self.dir, events: self.events.clone() })
+    }
+
+    /// So the next launch opens on the same group and the same tab in it.
+    fn remember_active(&mut self) {
+        let Some((id, group)) = self.active_session().map(|s| (s.id, s.group_id)) else { return };
+        if let Some(g) = self.groups.iter_mut().find(|g| g.id == group) {
+            g.active_tab = Some(id);
+        }
+        let _ = self.conn.execute("UPDATE grp SET active_tab = ?1 WHERE id = ?2", params![id, group]);
+        db::set_setting(&self.conn, "active_tab", &id.to_string());
+    }
+
+    /// The tab a group shows when it is picked: the one last looked at, else its first.
+    pub fn group_tab(&self, group: i64) -> Option<i64> {
+        let remembered = self.groups.iter().find(|g| g.id == group).and_then(|g| g.active_tab);
+        remembered
+            .filter(|id| self.session(*id).is_some_and(|s| s.group_id == group))
+            .or_else(|| self.sessions.iter().find(|s| s.group_id == group).map(|s| s.id))
+    }
+
+    /// Unnamed, a group goes by the terminal it would show.
+    pub fn group_name(&self, group: i64) -> String {
+        let named = self.groups.iter().find(|g| g.id == group).and_then(|g| g.name.clone());
+        named.or_else(|| self.group_tab(group).and_then(|id| self.session(id)).map(|s| s.title.clone())).unwrap_or_default()
+    }
+
+    pub fn activate_group(&mut self, group: i64, cx: &mut Context<Self>) {
+        if let Some(id) = self.group_tab(group) {
+            self.activate(id, cx);
+        }
+    }
+
+    /// Blank takes the name away again, back to following the terminal's title.
+    pub fn rename_group(&mut self, group: i64, name: &str, cx: &mut Context<Self>) {
+        let name = Some(name.trim()).filter(|n| !n.is_empty());
+        let _ = self.conn.execute("UPDATE grp SET name = ?1 WHERE id = ?2", params![name, group]);
+        self.changed(cx);
+    }
+
+    pub fn close_group(&mut self, group: i64, cx: &mut Context<Self>) {
+        let ids: Vec<i64> = self.sessions.iter().filter(|s| s.group_id == group).map(|s| s.id).collect();
+        for id in ids {
+            self.close_terminal(id, cx);
+        }
+    }
+
+    /// Files a running terminal under another group — `None` starts a new one around it.
+    pub fn move_to_group(&mut self, id: i64, group: Option<i64>, cx: &mut Context<Self>) {
+        let Some(group) = group.or_else(|| self.report(projects::create_group(&self.conn, None), cx)) else { return };
+        let Some(session) = self.session_mut(id) else { return };
+        session.group_id = group;
+        let _ = self.conn.execute("UPDATE tab SET grp_id = ?1 WHERE id = ?2", params![group, id]);
+        self.reload();
+        self.remember_active();
+        cx.notify();
     }
 
     pub fn session(&self, id: i64) -> Option<&Session> {
@@ -197,32 +281,27 @@ impl Store {
 
     // ---- terminals ---------------------------------------------------------------------
 
-    pub fn open_terminal(&mut self, project_id: Option<i64>, cwd: &str, title: &str, cx: &mut Context<Self>) -> Option<i64> {
+    /// `group: None` opens a new group around the terminal.
+    pub fn open_terminal(&mut self, project_id: Option<i64>, group: Option<i64>, cwd: &str, title: &str, cx: &mut Context<Self>) -> Option<i64> {
+        let group = group.or_else(|| self.report(projects::create_group(&self.conn, None), cx))?;
         let cwd = if cwd.is_empty() { paths::home().to_string_lossy().into_owned() } else { cwd.to_string() };
         let shown = title_for(&cwd, title);
-        let opened = projects::open_tab(&self.conn, project_id, &shown, &cwd).and_then(|id| {
-            Session::spawn(Spawn {
-                id,
-                project_id,
-                title: shown,
-                cwd: &cwd,
-                shell: &session::default_shell(),
-                store: &self.dir,
-                events: self.events.clone(),
-            })
-            .inspect_err(|_| projects::delete_tab(&self.conn, id))
-        });
+        let opened = projects::open_tab(&self.conn, project_id, group, &shown, &cwd)
+            .and_then(|id| self.spawn(id, project_id, group, shown, &cwd).inspect_err(|_| projects::delete_tab(&self.conn, id)));
         match opened {
             Ok(mut session) => {
                 session.title_pinned = !title.trim().is_empty();
                 let id = session.id;
                 self.sessions.push(session);
                 self.active = Some(id);
+                self.reload();
+                self.remember_active();
                 cx.emit(StoreEvent::Opened(id));
                 cx.notify();
                 Some(id)
             }
             Err(error) => {
+                self.reload();
                 cx.emit(StoreEvent::Error(format!("Could not start a terminal: {error}")));
                 None
             }
@@ -235,14 +314,16 @@ impl Store {
         session.close();
         projects::close_tab(&self.conn, id);
         if self.active == Some(id) {
-            // Stay in the same group if it still has a tab: closing one of a project's
-            // three terminals should not throw you into another project.
-            let group = session.project_id;
-            let near = |range: &[Session]| range.iter().rev().find(|s| s.project_id == group).map(|s| s.id);
+            // Stay in the group while it has a tab; its last one gone, land on the tab the
+            // neighbouring group was showing.
+            let group = session.group_id;
+            let near = |range: &[Session]| range.iter().rev().find(|s| s.group_id == group).map(|s| s.id);
             self.active = near(&self.sessions[..index])
-                .or_else(|| self.sessions[index..].iter().find(|s| s.project_id == group).map(|s| s.id))
-                .or_else(|| self.sessions.get(index.saturating_sub(1)).or(self.sessions.first()).map(|s| s.id));
+                .or_else(|| self.sessions[index..].iter().find(|s| s.group_id == group).map(|s| s.id))
+                .or_else(|| self.sessions.get(index.saturating_sub(1)).or(self.sessions.first()).and_then(|s| self.group_tab(s.group_id)));
         }
+        self.reload();
+        self.remember_active();
         cx.emit(StoreEvent::Removed(id));
         cx.notify();
     }
@@ -252,8 +333,8 @@ impl Store {
     pub fn restart_terminal(&mut self, id: i64, cx: &mut Context<Self>) -> Option<i64> {
         let index = self.sessions.iter().position(|s| s.id == id)?;
         let old = &self.sessions[index];
-        let (project, cwd, title) = (old.project_id, old.cwd.clone(), if old.title_pinned { old.title.clone() } else { String::new() });
-        let new = self.open_terminal(project, &cwd, &title, cx)?;
+        let (project, group, cwd, title) = (old.project_id, old.group_id, old.cwd.clone(), if old.title_pinned { old.title.clone() } else { String::new() });
+        let new = self.open_terminal(project, Some(group), &cwd, &title, cx)?;
         let session = self.sessions.pop()?;
         let mut old = std::mem::replace(&mut self.sessions[index], session);
         old.close();
@@ -285,16 +366,17 @@ impl Store {
     pub fn activate(&mut self, id: i64, cx: &mut Context<Self>) {
         if self.active != Some(id) && self.session(id).is_some() {
             self.active = Some(id);
+            self.remember_active();
             cx.notify();
         }
     }
 
     /// Nothing may outlive the app: a dev server left holding its port is the bug this
     /// whole process-group business exists to prevent.
+    /// The tab rows stay open on purpose: they are what the next launch restores.
     pub fn shutdown(&mut self) {
         for session in &mut self.sessions {
             session.close_now();
-            projects::close_tab(&self.conn, session.id);
         }
         self.sessions.clear();
     }
@@ -364,12 +446,18 @@ impl Store {
         let Some(preset) = self.presets.iter().find(|p| p.id == id).cloned() else { return };
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let timer = |cx: &mut AsyncApp, d: Duration| cx.background_executor().timer(d);
+            // One preset, one group: its terminals belong together on one tab strip.
+            let mut group = None;
             for step in preset.steps {
-                let Ok(Some(session)) =
-                    this.update(cx, |store, cx| store.open_terminal(Some(preset.project_id), &step.cwd, &step.title, cx))
-                else {
-                    continue;
-                };
+                let opened = this.update(cx, |store, cx| {
+                    let id = store.open_terminal(Some(preset.project_id), group, &step.cwd, &step.title, cx)?;
+                    if group.is_none() {
+                        group = store.session(id).map(|s| s.group_id);
+                        store.rename_group(group?, &preset.name, cx);
+                    }
+                    Some(id)
+                });
+                let Ok(Some(session)) = opened else { continue };
                 // A login shell prints its prompt before it is ready for input; a command
                 // written too early lands mid-prompt and is silently dropped.
                 timer(cx, Duration::from_millis(250)).await;

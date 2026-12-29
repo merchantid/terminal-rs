@@ -230,7 +230,7 @@ impl SettingsView {
     }
 
     fn shortcuts(&self, t: Tok) -> Div {
-        let extra = [("Select tab 1–9", "⌘1 … ⌘9"), ("Select project 1–9", "⌃1 … ⌃9"), ("Run preset 1–9", "⌘⇧1 … ⌘⇧9")];
+        let extra = [("Select tab 1–9", "⌘1 … ⌘9"), ("Select group 1–9", "⌃1 … ⌃9"), ("Run preset 1–9", "⌘⇧1 … ⌘⇧9")];
         div().child(heading("Shortcuts")).children(SHORTCUTS.iter().map(|(label, _, keys)| (*label, *keys)).chain(extra).map(|(label, keys)| {
             div().flex().items_center().justify_between().py_2().border_b_1().border_color(t.border).text_size(fs(13.)).child(label).child(kbd(keys, t))
         }))

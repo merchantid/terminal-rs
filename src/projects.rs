@@ -376,10 +376,40 @@ pub fn list_tabs(conn: &Connection, bookmarked: bool, q: &str, by_name: bool) ->
     .unwrap_or_default()
 }
 
-pub fn open_tab(conn: &Connection, project_id: Option<i64>, title: &str, cwd: &str) -> Result<i64> {
+#[derive(Clone, Debug)]
+pub struct Group {
+    pub id: i64,
+    /// None until the reader names it; it then goes by its terminal's title.
+    pub name: Option<String>,
+    pub active_tab: Option<i64>,
+}
+
+pub fn list_groups(conn: &Connection) -> Vec<Group> {
+    let Ok(mut stmt) = conn.prepare_cached("SELECT id, name, active_tab FROM grp ORDER BY id") else { return Vec::new() };
+    stmt.query_map([], |r| Ok(Group { id: r.get(0)?, name: r.get(1)?, active_tab: r.get(2)? })).map(|rows| rows.flatten().collect()).unwrap_or_default()
+}
+
+pub fn create_group(conn: &Connection, name: Option<&str>) -> Result<i64> {
+    Ok(conn.query_row("INSERT INTO grp (name, created_at) VALUES (?1, ?2) RETURNING id", params![name, now_ms()], |r| r.get(0))?)
+}
+
+/// A group exists only while it holds an open tab: closing its last terminal closes it.
+pub fn prune_groups(conn: &Connection) {
+    let _ = conn.execute("DELETE FROM grp WHERE id NOT IN (SELECT grp_id FROM tab WHERE closed_at IS NULL AND grp_id IS NOT NULL)", []);
+}
+
+/// The tabs to respawn at boot: `(id, project, group, title, cwd)`, in the order opened.
+pub fn open_tabs(conn: &Connection) -> Vec<(i64, Option<i64>, i64, String, String)> {
+    let Ok(mut stmt) = conn.prepare("SELECT id, project_id, grp_id, title, cwd FROM tab WHERE closed_at IS NULL AND grp_id IS NOT NULL ORDER BY id") else {
+        return Vec::new();
+    };
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map(|rows| rows.flatten().collect()).unwrap_or_default()
+}
+
+pub fn open_tab(conn: &Connection, project_id: Option<i64>, group_id: i64, title: &str, cwd: &str) -> Result<i64> {
     Ok(conn.query_row(
-        "INSERT INTO tab (project_id, title, cwd, opened_at) VALUES (?1, ?2, ?3, ?4) RETURNING id",
-        params![project_id, title, cwd, now_ms()],
+        "INSERT INTO tab (project_id, grp_id, title, cwd, opened_at) VALUES (?1, ?5, ?2, ?3, ?4) RETURNING id",
+        params![project_id, title, cwd, now_ms(), group_id],
         |r| r.get(0),
     )?)
 }
@@ -491,13 +521,30 @@ mod tests {
     #[test]
     fn tab_log_filters_and_bookmarks() {
         let conn = open_memory();
-        let a = open_tab(&conn, None, "api", "/srv/api").unwrap();
-        let b = open_tab(&conn, None, "web", "/srv/web").unwrap();
+        let g = create_group(&conn, None).unwrap();
+        let a = open_tab(&conn, None, g, "api", "/srv/api").unwrap();
+        let b = open_tab(&conn, None, g, "web", "/srv/web").unwrap();
         set_tab_bookmark(&conn, b, true);
         close_tab(&conn, a);
         assert_eq!(list_tabs(&conn, false, "", true).iter().map(|t| t.id).collect::<Vec<_>>(), vec![a, b]);
         assert_eq!(list_tabs(&conn, true, "", false).len(), 1);
         assert_eq!(list_tabs(&conn, false, "srv/a", false)[0].id, a);
         assert!(list_tabs(&conn, false, "", false).iter().find(|t| t.id == a).unwrap().closed_at.is_some());
+    }
+
+    #[test]
+    fn only_open_grouped_tabs_come_back_and_empty_groups_go() {
+        let conn = crate::db::open_memory();
+        let (kept, emptied) = (create_group(&conn, Some("api")).unwrap(), create_group(&conn, None).unwrap());
+        let open = open_tab(&conn, None, kept, "api", "/srv/api").unwrap();
+        let closed = open_tab(&conn, None, emptied, "web", "/srv/web").unwrap();
+        close_tab(&conn, closed);
+        // A tab from before groups existed: open in the log, but with nowhere to return to.
+        conn.execute("INSERT INTO tab (title, cwd, opened_at) VALUES ('old', '/', 0)", []).unwrap();
+        crate::db::close_stale_tabs(&conn);
+        prune_groups(&conn);
+
+        assert_eq!(open_tabs(&conn).iter().map(|t| (t.0, t.2)).collect::<Vec<_>>(), vec![(open, kept)]);
+        assert_eq!(list_groups(&conn).iter().map(|g| g.id).collect::<Vec<_>>(), vec![kept]);
     }
 }
