@@ -1,13 +1,16 @@
 #!/bin/sh
-# Builds target/release/Terminal.app. Unsigned (ad-hoc): fine for this Mac, not for distribution.
+# Builds target/release/Terminal.app.
+# Alone: a dev bundle of this machine's build, signed ad hoc — it never updates itself.
+# From scripts/release.sh: BIN is the universal binary and SIGN the Developer ID.
 set -e
 cd "$(dirname "$0")"
-cargo build --release
+[ -n "$BIN" ] || { cargo build --release; BIN=target/release/terminal-rs; }
 app=target/release/Terminal.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp target/release/terminal-rs "$app/Contents/MacOS/"
+cp "$BIN" "$app/Contents/MacOS/terminal-rs"
 cp assets/icon.icns "$app/Contents/Resources/"
+printf 'APPL????' > "$app/Contents/PkgInfo"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -22,8 +25,15 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$version</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSAppleEventsUsageDescription</key><string>A program running in a terminal wants to control another app.</string>
 </dict></plist>
 PLIST
-codesign --force --sign - "$app"
+if [ -n "$SIGN" ]; then
+	# Hardened runtime and a timestamp: notarization refuses a bundle without either.
+	codesign --force --options runtime --timestamp --entitlements assets/entitlements.plist --sign "$SIGN" "$app"
+else
+	codesign --force --sign - "$app"
+fi
 echo "$app"

@@ -36,6 +36,7 @@ pub struct Settings {
     /// Terminal font size.
     pub font_size: f32,
     pub run_in_tray: bool,
+    pub auto_update: bool,
     pub sidebar_open: bool,
     pub inspector_open: bool,
     pub sidebar_panel: SidebarPanel,
@@ -65,6 +66,7 @@ impl Default for Settings {
             theme: ThemePref::System,
             font_size: 13.0,
             run_in_tray: true,
+            auto_update: true,
             sidebar_open: true,
             inspector_open: false,
             sidebar_panel: SidebarPanel::Active,

@@ -141,6 +141,15 @@ impl SettingsView {
         div()
             .child(heading("General"))
             .child(line(
+                "Update automatically",
+                "Downloads new versions in the background and installs them when you quit.",
+                Switch::new("update").checked(s.auto_update).on_click(cx.listener(|this, on: &bool, _, cx| {
+                    let on = *on;
+                    this.change(cx, |s| s.auto_update = on);
+                })),
+                t,
+            ))
+            .child(line(
                 "Keep running in the background",
                 "Closing the window does not kill running shells. Click the Dock icon to come back.",
                 Switch::new("tray").checked(s.run_in_tray).on_click(cx.listener(|this, on: &bool, _, cx| {

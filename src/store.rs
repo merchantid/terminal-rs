@@ -31,6 +31,8 @@ pub enum StoreEvent {
     /// notification or nothing is the window's call: only it knows if anyone is looking.
     Finished { session: i64, title: String, body: String, failed: bool },
     Error(String),
+    /// A newer version is downloaded and verified; it takes over at the next quit.
+    UpdateReady(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -92,9 +94,35 @@ impl Store {
             git_checked: None,
         };
         store.restore();
+        store.watch_updates(cx);
         store.reload();
         store.refresh_git(cx);
         Ok(store)
+    }
+
+    /// Looks for a release at launch and every six hours after. Failures are silent on
+    /// purpose: being offline is not something to raise a toast about.
+    fn watch_updates(&self, cx: &mut Context<Self>) {
+        let dir = self.dir.clone();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            loop {
+                let Ok(wanted) = this.read_with(cx, |store, _| store.settings.auto_update) else { break };
+                if wanted {
+                    let dir = dir.clone();
+                    let found = cx.background_executor().spawn(async move { crate::update::stage(&dir) }).await;
+                    match found {
+                        Ok(Some(version)) => {
+                            let _ = this.update(cx, |_, cx| cx.emit(StoreEvent::UpdateReady(version)));
+                            break;
+                        }
+                        Ok(None) => {}
+                        Err(error) => eprintln!("update check: {error}"),
+                    }
+                }
+                cx.background_executor().timer(Duration::from_secs(6 * 60 * 60)).await;
+            }
+        })
+        .detach();
     }
 
     /// Re-reads what the database owns. Called after every mutation instead of patching the

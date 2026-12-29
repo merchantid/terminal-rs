@@ -9,6 +9,7 @@ mod session;
 mod settings;
 mod store;
 mod ui;
+mod update;
 
 use gpui::{App, AppContext as _, Bounds, KeyBinding, Menu, MenuItem, OsAction, WindowBounds, WindowOptions, actions, point, px, size};
 use gpui_kit::component::TitleBar;
@@ -93,6 +94,10 @@ fn main() {
         let closing = store.clone();
         cx.on_app_quit(move |cx| {
             store::shutdown(&closing, cx);
+            // The shells are gone, so this is the one moment a new version can take over.
+            if let Err(error) = update::apply(&closing.read(cx).dir) {
+                eprintln!("update not applied: {error}");
+            }
             async {}
         })
         .detach();

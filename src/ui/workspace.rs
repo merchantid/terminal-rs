@@ -239,6 +239,19 @@ impl Workspace {
                 self.future.retain(|p| p != id);
             }
             StoreEvent::Error(message) => window.push_notification(Notification::error(message.clone()), cx),
+            StoreEvent::UpdateReady(version) => {
+                let note = Notification::new()
+                    .title(format!("Version {version} is ready"))
+                    .message("It installs when you quit. Restarting now closes the running shells.")
+                    .action(|_, _, cx| {
+                        Button::new("restart").small().label("Restart now").on_click(cx.listener(|_, _, _, cx| {
+                            crate::update::relaunch_after_quit();
+                            cx.quit();
+                        }))
+                    })
+                    .timeout(None);
+                window.push_notification(note, cx);
+            }
             StoreEvent::Finished { session, title, body, failed } => {
                 // Whoever is watching the terminal already saw it finish.
                 let active = window.is_window_active();

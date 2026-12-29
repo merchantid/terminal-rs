@@ -36,8 +36,20 @@ Port Rust dari `~/project/terminal` (Bun + Svelte). Tujuan, berurutan: **stabil 
 cargo run                      # dev
 cargo test                     # termasuk tes PTY dengan zsh sungguhan
 cargo build --release
-./bundle.sh                    # target/release/Terminal.app
 ```
+
+## Rilis dan auto-update
+
+```bash
+./restart.sh                                         # dev: bundle ad-hoc, tutup app, buka yang baru
+NOTARY_PROFILE=figma-lite-notary scripts/release.sh  # rilis versi di Cargo.toml
+```
+
+- Rilis = naikkan `version` di `Cargo.toml`, commit, jalankan `scripts/release.sh`. Ia membangun universal, menandatangani dengan Developer ID, notarisasi, lalu membuat GitHub Release `v<versi>`.
+- `src/update.rs` memeriksa rilis terbaru saat boot dan tiap 6 jam, mengunduh, lalu **memasangnya saat app keluar** — tidak pernah saat berjalan, karena restart mematikan semua shell.
+- **Unduhan hanya dipercaya kalau Team ID tanda tangannya sama** (`TEAM` di `update.rs`). Jangan dilonggarkan: itu satu-satunya yang mencegah unduhan yang dibelokkan ikut dijalankan.
+- Bundle dev (ad-hoc, tanpa Team ID) tidak pernah meng-update dirinya — kalau tidak, hasil `./restart.sh` akan ditimpa rilis.
+- Nama aset `…-macos-universal.zip` dipakai di `release.sh` dan `update.rs`; ubah keduanya atau jangan sama sekali.
 
 `TERMINAL_RS_HOME=/tmp/x` memindahkan basis data dan kunci — pakai itu untuk setiap run percobaan.
 
