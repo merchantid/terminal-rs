@@ -382,6 +382,58 @@ impl Store {
         cx.notify();
     }
 
+    /// Drops a tab onto `group`, before `before` — `None` meaning the end of that strip.
+    ///
+    /// One method for reordering and for changing strip, because on screen they are one
+    /// gesture: dragging a tab two places left is the same drag as dragging it onto another
+    /// group's row, and two paths would sooner or later disagree about where it landed.
+    pub fn place_tab(&mut self, id: i64, group: i64, before: Option<i64>, cx: &mut Context<Self>) {
+        let Some(from) = self.sessions.iter().position(|s| s.id == id) else { return };
+        if before == Some(id) {
+            return;
+        }
+        if self.sessions[from].group_id != group {
+            self.sessions[from].group_id = group;
+            let _ = self.conn.execute("UPDATE tab SET grp_id = ?1 WHERE id = ?2", params![group, id]);
+        }
+        let session = self.sessions.remove(from);
+        let rest: Vec<(i64, i64)> = self.sessions.iter().map(|s| (s.id, s.group_id)).collect();
+        self.sessions.insert(drop_index(&rest, group, before), session);
+        let order: Vec<i64> = self.sessions.iter().filter(|s| s.group_id == group).map(|s| s.id).collect();
+        projects::reorder_tabs(&self.conn, &order);
+        self.reload();
+        self.remember_active();
+        cx.notify();
+    }
+
+    /// The same drop, for the Active rail's rows.
+    pub fn place_group(&mut self, id: i64, before: Option<i64>, cx: &mut Context<Self>) {
+        if before == Some(id) {
+            return;
+        }
+        let mut order: Vec<i64> = self.groups.iter().map(|g| g.id).collect();
+        let Some(from) = order.iter().position(|g| *g == id) else { return };
+        order.remove(from);
+        let at = before.and_then(|b| order.iter().position(|g| *g == b)).unwrap_or(order.len());
+        order.insert(at, id);
+        projects::reorder_groups(&self.conn, &order);
+        self.changed(cx);
+    }
+
+    /// The same drop, for the Project rail's groups.
+    pub fn place_project(&mut self, id: i64, before: Option<i64>, cx: &mut Context<Self>) {
+        if before == Some(id) {
+            return;
+        }
+        let mut order: Vec<i64> = self.projects.iter().map(|p| p.id).collect();
+        let Some(from) = order.iter().position(|p| *p == id) else { return };
+        order.remove(from);
+        let at = before.and_then(|b| order.iter().position(|p| *p == b)).unwrap_or(order.len());
+        order.insert(at, id);
+        projects::reorder_projects(&self.conn, &order);
+        self.changed(cx);
+    }
+
     /// Files a running terminal under a different group. The PTY does not care.
     pub fn move_terminal(&mut self, id: i64, project_id: Option<i64>, cx: &mut Context<Self>) {
         let Some(index) = self.sessions.iter().position(|s| s.id == id) else { return };
@@ -581,4 +633,41 @@ impl Store {
 /// Runs when the app quits, wherever that was asked from.
 pub fn shutdown(store: &gpui::Entity<Store>, cx: &mut App) {
     store.update(cx, |store, _| store.shutdown());
+}
+
+/// Where a dropped tab lands in `rest` — the list it is inserted into, the dragged tab
+/// already taken out of it, as `(id, group)` pairs.
+///
+/// Pure and out here because the rule is easy to get one off: `before` is the tab the
+/// dropped one pushes right, and `None` means the end of *that group*, not the end of the
+/// list — the strip shows one group, the list holds every group's tabs, so appending at the
+/// list's end would park the tab behind another strip's and show it where nobody dropped it.
+fn drop_index(rest: &[(i64, i64)], group: i64, before: Option<i64>) -> usize {
+    match before.and_then(|b| rest.iter().position(|(id, _)| *id == b)) {
+        Some(at) => at,
+        None => rest.iter().rposition(|(_, g)| *g == group).map_or(rest.len(), |at| at + 1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drop_index;
+
+    /// Reordering fails quietly — the tab lands one place off and nothing errors.
+    #[test]
+    fn drops_where_it_was_dropped() {
+        // Two groups in one list: tabs 1 and 2 in group 7, tab 3 in group 8.
+        let rest = |without: i64| -> Vec<(i64, i64)> { [(1, 7), (2, 7), (3, 8)].into_iter().filter(|(id, _)| *id != without).collect() };
+
+        // Dragged left, and dragged right.
+        assert_eq!(drop_index(&rest(2), 7, Some(1)), 0);
+        assert_eq!(drop_index(&rest(1), 7, Some(3)), 1);
+        // Dropped past the last tab of its own group — not past the other group's.
+        assert_eq!(drop_index(&rest(1), 7, None), 1);
+        // Dropped into another group, at its end and before one of its tabs.
+        assert_eq!(drop_index(&rest(3), 7, None), 2);
+        assert_eq!(drop_index(&rest(3), 7, Some(1)), 0);
+        // Into a group that has nothing left in the list: the end.
+        assert_eq!(drop_index(&rest(3), 9, None), 2);
+    }
 }

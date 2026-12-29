@@ -385,12 +385,17 @@ pub struct Group {
 }
 
 pub fn list_groups(conn: &Connection) -> Vec<Group> {
-    let Ok(mut stmt) = conn.prepare_cached("SELECT id, name, active_tab FROM grp ORDER BY id") else { return Vec::new() };
+    let Ok(mut stmt) = conn.prepare_cached("SELECT id, name, active_tab FROM grp ORDER BY sort_order, id") else { return Vec::new() };
     stmt.query_map([], |r| Ok(Group { id: r.get(0)?, name: r.get(1)?, active_tab: r.get(2)? })).map(|rows| rows.flatten().collect()).unwrap_or_default()
 }
 
 pub fn create_group(conn: &Connection, name: Option<&str>) -> Result<i64> {
-    Ok(conn.query_row("INSERT INTO grp (name, created_at) VALUES (?1, ?2) RETURNING id", params![name, now_ms()], |r| r.get(0))?)
+    // Below the rows already in the rail, wherever they have been dragged to.
+    Ok(conn.query_row(
+        "INSERT INTO grp (name, created_at, sort_order) VALUES (?1, ?2, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM grp)) RETURNING id",
+        params![name, now_ms()],
+        |r| r.get(0),
+    )?)
 }
 
 /// A group exists only while it holds an open tab: closing its last terminal closes it.
@@ -398,20 +403,47 @@ pub fn prune_groups(conn: &Connection) {
     let _ = conn.execute("DELETE FROM grp WHERE id NOT IN (SELECT grp_id FROM tab WHERE closed_at IS NULL AND grp_id IS NOT NULL)", []);
 }
 
-/// The tabs to respawn at boot: `(id, project, group, title, cwd)`, in the order opened.
+/// The tabs to respawn at boot: `(id, project, group, title, cwd)`, in strip order.
 pub fn open_tabs(conn: &Connection) -> Vec<(i64, Option<i64>, i64, String, String)> {
-    let Ok(mut stmt) = conn.prepare("SELECT id, project_id, grp_id, title, cwd FROM tab WHERE closed_at IS NULL AND grp_id IS NOT NULL ORDER BY id") else {
+    let Ok(mut stmt) =
+        conn.prepare("SELECT id, project_id, grp_id, title, cwd FROM tab WHERE closed_at IS NULL AND grp_id IS NOT NULL ORDER BY sort_order, id")
+    else {
         return Vec::new();
     };
     stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map(|rows| rows.flatten().collect()).unwrap_or_default()
 }
 
 pub fn open_tab(conn: &Connection, project_id: Option<i64>, group_id: i64, title: &str, cwd: &str) -> Result<i64> {
+    // Behind whatever is already on that strip, not in front of it: a new tab appears
+    // where the `+` button is, which is where the eye already is.
     Ok(conn.query_row(
-        "INSERT INTO tab (project_id, grp_id, title, cwd, opened_at) VALUES (?1, ?5, ?2, ?3, ?4) RETURNING id",
+        "INSERT INTO tab (project_id, grp_id, title, cwd, opened_at, sort_order)
+         VALUES (?1, ?5, ?2, ?3, ?4, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tab WHERE grp_id = ?5))
+         RETURNING id",
         params![project_id, title, cwd, now_ms(), group_id],
         |r| r.get(0),
     )?)
+}
+
+/// Writes an order as positions. Both lists are short enough that rewriting all of them
+/// beats working out which rows actually moved.
+pub fn reorder_tabs(conn: &Connection, ids: &[i64]) {
+    write_order(conn, "tab", ids);
+}
+
+pub fn reorder_projects(conn: &Connection, ids: &[i64]) {
+    write_order(conn, "project", ids);
+}
+
+pub fn reorder_groups(conn: &Connection, ids: &[i64]) {
+    write_order(conn, "grp", ids);
+}
+
+fn write_order(conn: &Connection, table: &str, ids: &[i64]) {
+    let sql = format!("UPDATE {table} SET sort_order = ?1 WHERE id = ?2");
+    for (index, id) in ids.iter().enumerate() {
+        let _ = conn.execute(&sql, params![index as i64, id]);
+    }
 }
 
 pub fn update_tab(conn: &Connection, id: i64, project_id: Option<i64>, title: &str, cwd: &str) {

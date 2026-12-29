@@ -45,6 +45,8 @@ pub struct Settings {
     pub inspector_width: f32,
     pub browse_column_width: f32,
     pub browse_path: String,
+    /// The rail's "No project" group, folded away. It is a group like any other.
+    pub loose_collapsed: bool,
     /// Announce a finished command only when it failed or outlasted `notify_after_ms`;
     /// without the second condition every `git status` is a notification.
     pub notify_enabled: bool,
@@ -75,6 +77,7 @@ impl Default for Settings {
             inspector_width: 300.0,
             browse_column_width: 224.0,
             browse_path: String::new(),
+            loose_collapsed: false,
             notify_enabled: true,
             notify_after_ms: 10_000,
             ui_font_family: String::new(),

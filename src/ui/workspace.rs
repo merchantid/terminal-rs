@@ -482,6 +482,20 @@ impl Workspace {
         }
     }
 
+    /// "No project" made current: the strip then shows a terminal that belongs to none.
+    ///
+    /// A strip here is a group, not a project, so this cannot filter it — it moves to the
+    /// first ungrouped terminal instead, which is the one thing that both makes the rail's
+    /// selection true and puts those terminals in front of you.
+    pub fn select_loose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.active_project = None;
+        let first = self.store.read(cx).sessions.iter().find(|s| s.project_id.is_none()).map(|s| s.id);
+        match first {
+            Some(id) => self.select(id, window, cx),
+            None => cx.notify(),
+        }
+    }
+
     pub fn run_preset(&mut self, id: i64, cx: &mut Context<Self>) {
         let project = self.store.read(cx).presets.iter().find(|p| p.id == id).map(|p| p.project_id);
         if project.is_some() {
@@ -916,6 +930,7 @@ impl Workspace {
         let tabs = rows.into_iter().enumerate().map(|(index, (id, title, mark, status, running))| {
             let on = active == Some(id);
             let field = self.rename_field(RenameTarget::Terminal(id), cx);
+            let dragged = SharedString::from(title.clone());
             div()
                 .id(("tab", id as u64))
                 .group("tab")
@@ -930,6 +945,19 @@ impl Workspace {
                 .rounded_md()
                 .text_size(fs(12.))
                 .border_1()
+                // Drag it to reorder the strip; drop one here and it slides in to the left.
+                .on_drag(DragTab { id, label: dragged }, |drag, _, _, cx| ghost(&drag.label, cx))
+                // Where it will land: a straight line in the gap, hung on the tab as its
+                // own element. Not a left border — a border follows `rounded_md` and
+                // becomes a crescent at both ends — and not a glow on the tab underneath,
+                // which reads as "swap with this one" rather than "slide in here".
+                .child(drop_line_x(t))
+                .on_drop(cx.listener(move |this, drag: &DragTab, _, cx| {
+                    let dropped = drag.id;
+                    if let Some(group) = group {
+                        this.store.update(cx, |store, cx| store.place_tab(dropped, group, Some(id), cx));
+                    }
+                }))
                 .map(|el| if on { el.bg(t.tab_on).border_color(t.border).text_color(t.text) } else { el.border_color(gpui::transparent_black()).text_color(t.muted).hover(|s| s.bg(t.hover)) })
                 .child(dot(status))
                 .when(index < 9, |el| el.child(div().text_size(fs(9.)).text_color(t.faint).child(format!("⌘{}", index + 1))))
@@ -967,6 +995,9 @@ impl Workspace {
                 )
                 .context_menu(terminal_menu(this.clone(), id, true))
         });
+        // Built before the strip is: the rows' listeners hold `cx`, and the strip wants its
+        // own drop listener.
+        let tabs: Vec<_> = tabs.collect();
 
         div()
             .id("tab-bar")
@@ -975,6 +1006,14 @@ impl Workspace {
             .items_center()
             .gap_1()
             .h(px(36.))
+            // The empty space past the last tab is a target too, or there would be no way
+            // to drop a tab at the end of the strip.
+            .on_drop(cx.listener(move |this, drag: &DragTab, _, cx| {
+                let dropped = drag.id;
+                if let Some(group) = group {
+                    this.store.update(cx, |store, cx| store.place_tab(dropped, group, None, cx));
+                }
+            }))
             .px(px(6.))
             .bg(t.sunken)
             .border_b_1()
@@ -1275,6 +1314,77 @@ fn filter_placeholder(panel: SidebarPanel) -> &'static str {
         SidebarPanel::Bookmark => "Search bookmarks…",
         SidebarPanel::History => "Search tabs…",
     }
+}
+
+/// What a drag carries.
+///
+/// A type per kind, because the type *is* the filter: `on_drop::<DragTab>` never sees a
+/// project go past, so no row has to check at runtime what was dropped on it — and the rail
+/// ignores anything dragged in from outside the app.
+pub struct DragTab {
+    pub id: i64,
+    pub label: SharedString,
+}
+
+pub struct DragProject {
+    pub id: i64,
+    pub label: SharedString,
+}
+
+pub struct DragGroup {
+    pub id: i64,
+    pub label: SharedString,
+}
+
+/// What follows the cursor while dragging: the row's name, nothing else. The row itself
+/// stays where it is until the drop, so the list never rearranges under the pointer.
+pub struct DragGhost(pub SharedString);
+
+impl Render for DragGhost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *cx.global::<Tok>();
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(t.tab_on)
+            .border_1()
+            .border_color(t.border)
+            .text_size(fs(12.))
+            .text_color(t.text)
+            .child(self.0.clone())
+    }
+}
+
+pub fn ghost(drag: &SharedString, cx: &mut App) -> Entity<DragGhost> {
+    let label = drag.clone();
+    cx.new(|_| DragGhost(label))
+}
+
+/// The insertion marker, as its own element so no `border_radius` can bend it: invisible
+/// until something of its kind is dragged over the row it hangs in.
+///
+/// `group_drag_over` rather than `drag_over` precisely because it is a child — the style
+/// answers to the row's hitbox, not to this two-pixel sliver's.
+pub fn drop_line_x(t: Tok) -> Div {
+    div()
+        .absolute()
+        .left(px(-3.))
+        .top_0()
+        .bottom_0()
+        .w(px(2.))
+        .group_drag_over::<DragTab>("tab", move |style| style.bg(t.brand))
+}
+
+/// The same line for a list that runs downwards: across the top edge of the row.
+pub fn drop_line_y<S: 'static>(t: Tok) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(px(-1.))
+        .h(px(2.))
+        .group_drag_over::<S>("row", move |style| style.bg(t.brand))
 }
 
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {

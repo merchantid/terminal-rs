@@ -7,7 +7,10 @@ use crate::paths::{now_ms, tilde};
 use crate::projects::TabEntry;
 use crate::settings::{InspectorTab, SidebarPanel};
 use crate::ui::theme::{self, PROJECT_COLORS, PROJECT_ICONS, Tok, fs, icon, project_icon};
-use crate::ui::workspace::{RenameTarget, Workspace, dot, item, port_chip, project_color, project_mark, row_button, status_color, tip};
+use crate::ui::workspace::{
+    DragGroup, DragProject, DragTab, RenameTarget, Workspace, dot, drop_line_y, ghost, item, port_chip, project_color, project_mark,
+    row_button, status_color, tip,
+};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Stateful,
@@ -19,7 +22,8 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Sizable as _, StyledExt as _};
 
-const SORTS: [&[&str]; 4] = [&["Created", "Name", "Status"], &["Manual", "Name", "Terminal count"], &["Recent", "Name"], &["Recent", "Name"]];
+// "Manual" is the order the rail is already in — the one dragging a row writes.
+const SORTS: [&[&str]; 4] = [&["Manual", "Name", "Status"], &["Manual", "Name", "Terminal count"], &["Recent", "Name"], &["Recent", "Name"]];
 
 fn panel_index(panel: SidebarPanel) -> usize {
     match panel {
@@ -188,6 +192,9 @@ impl Workspace {
             2 => shown.sort_by_key(|g| (!g.running, g.id)),
             _ => {}
         }
+        // Same rule as the project rail: a row can only be dragged while the list is in the
+        // order you put it in, and a filtered list is not that list.
+        let manual = self.sorts[0] == 0 && query.is_empty();
         let extra = move || {
             vec![
                 item(&this, "New group  ⌘N", |this, window, cx| this.new_group(window, cx)),
@@ -225,8 +232,25 @@ impl Workspace {
                 None => div().truncate().text_size(fs(12.)).child(g.name.clone()).into_any_element(),
             };
             let status = if g.unread { t.brand } else if g.running { t.ok } else { status_color(g.shown.exit, t) };
+            let dragged = SharedString::from(g.name.clone());
             list.push(
                 row(("group", id as u64), g.on, t)
+                    // Drag the row to reorder the rail; drop a terminal on it and that
+                    // terminal joins this group's strip.
+                    .relative()
+                    .when(manual, |el| {
+                        el.on_drag(DragGroup { id, label: dragged }, |drag, _, _, cx| ghost(&drag.label, cx))
+                            .child(drop_line_y::<DragGroup>(t))
+                            .on_drop(cx.listener(move |this, drag: &DragGroup, _, cx| {
+                                let dropped = drag.id;
+                                this.store.update(cx, |store, cx| store.place_group(dropped, Some(id), cx));
+                            }))
+                    })
+                    .drag_over::<DragTab>(move |style, _, _, _| style.bg(t.active).border_1().border_color(t.brand))
+                    .on_drop(cx.listener(move |this, drag: &DragTab, _, cx| {
+                        let dropped = drag.id;
+                        this.store.update(cx, |store, cx| store.place_tab(dropped, id, None, cx));
+                    }))
                     .child(dot(status))
                     .child(div().flex_1().min_w_0().child(name).child(self.where_line(g.shown.project, &g.shown.cwd, t, cx)))
                     .when(g.count > 1, |el| el.child(div().flex_none().text_size(fs(10.5)).text_color(t.faint).child(g.count.to_string())))
@@ -272,6 +296,11 @@ impl Workspace {
             2 => shown.sort_by_key(|i| std::cmp::Reverse(count(all[*i].id))),
             _ => {}
         }
+        // Dragging a group is only meaningful while the rail is in the order you put it in:
+        // under Name or Terminal count the list re-sorts out from under the drop and the row
+        // springs back, which reads as a bug rather than as a rule. Filtering hides the rows
+        // in between, so it is off there too.
+        let manual = self.sorts[1] == 0 && query.is_empty();
         let extra = Vec::new;
         let header = self.panel_header(SidebarPanel::Project, shown.len(), all.len(), None, extra, cx);
 
@@ -305,10 +334,34 @@ impl Workspace {
                     .into_any_element(),
             };
             let (menu_this, menu_presets, menu_folders, first_preset) = (this.clone(), my_presets.clone(), folders.clone(), my_presets.first().cloned());
+            let dragged = SharedString::from(p.name.clone());
             list.push(
                 row(("project", id as u64), self.active_project == Some(id), t)
                     .gap_1()
                     .px_1()
+                    // Drag the row to reorder the rail; drop a terminal on it to file that
+                    // terminal here. Which of the two is happening is read off the drag's
+                    // own type, so neither has to be told apart by hand.
+                    .relative()
+                    .when(manual, |el| {
+                        el.on_drag(DragProject { id, label: dragged }, |drag, _, _, cx| ghost(&drag.label, cx))
+                            .child(drop_line_y::<DragProject>(t))
+                            .on_drop(cx.listener(move |this, drag: &DragProject, _, cx| {
+                                let dropped = drag.id;
+                                this.store.update(cx, |store, cx| store.place_project(dropped, Some(id), cx));
+                            }))
+                    })
+                    .drag_over::<DragTab>(move |style, _, _, _| style.bg(t.active).border_1().border_color(t.brand))
+                    .on_drop(cx.listener(move |this, drag: &DragTab, _, cx| {
+                        let dropped = drag.id;
+                        this.store.update(cx, |store, cx| {
+                            // Dropped into a folded group the terminal would land out of sight.
+                            if store.project(id).is_some_and(|p| p.collapsed) {
+                                store.toggle_project(id, cx);
+                            }
+                            store.move_terminal(dropped, Some(id), cx);
+                        });
+                    }))
                     .child(
                         div()
                             .id(("project-fold", id as u64))
@@ -400,11 +453,50 @@ impl Workspace {
             .iter()
             .filter(|s| s.project.is_none() && (query.is_empty() || s.title.to_lowercase().contains(&query) || s.cwd.to_lowercase().contains(&query)))
             .collect();
-        if !loose.is_empty() {
-            list.push(section("No project", t).into_any_element());
+        // The terminals under no project at all, as a group like any other: it folds, it can
+        // be made current, and a terminal dropped on it leaves whichever project it was in.
+        // Always drawn, even empty — an empty one is exactly when you need somewhere to drop.
+        let (collapsed, on) = {
+            let store = self.store.read(cx);
+            (store.settings.loose_collapsed, store.active_session().is_some_and(|s| s.project_id.is_none()))
+        };
+        let running = loose.iter().filter(|s| s.running).count();
+        list.push(
+            row("loose", on, t)
+                .gap_1()
+                .px_1()
+                .mt_1()
+                .child(
+                    div()
+                        .id("loose-fold")
+                        .text_color(t.faint)
+                        .child(icon(if collapsed { "chevron-right" } else { "chevron-down" }).size(px(13.)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |store, cx| store.update_settings(cx, |s| s.loose_collapsed = !s.loose_collapsed));
+                        })),
+                )
+                .child(icon(project_icon(None)).size(px(13.)).text_color(t.faint))
+                .child(div().flex_1().truncate().text_size(fs(12.5)).font_medium().text_color(t.muted).child("No project"))
+                .when(running > 0, |el| el.child(div().text_size(fs(10.)).text_color(t.ok).child(running.to_string())))
+                .drag_over::<DragTab>(move |style, _, _, _| style.bg(t.active).border_1().border_color(t.brand))
+                .on_drop(cx.listener(move |this, drag: &DragTab, _, cx| {
+                    let dropped = drag.id;
+                    this.store.update(cx, |store, cx| {
+                        store.update_settings(cx, |s| s.loose_collapsed = false);
+                        store.move_terminal(dropped, None, cx);
+                    });
+                }))
+                .tooltip(tip("Terminals that belong to no group"))
+                .on_click(cx.listener(move |this, _, window, cx| this.select_loose(window, cx)))
+                .into_any_element(),
+        );
+        if !collapsed {
+            let mut inner = div().pl_5();
             for s in loose {
-                list.push(self.tree_terminal(s, active == Some(s.id), t, cx).into_any_element());
+                inner = inner.child(self.tree_terminal(s, active == Some(s.id), t, cx));
             }
+            list.push(inner.into_any_element());
         }
         (header, list)
     }
@@ -416,7 +508,9 @@ impl Workspace {
             Some(field) => field,
             None => div().flex_1().truncate().child(s.title.clone()).into_any_element(),
         };
+        let dragged = SharedString::from(s.title.clone());
         row(("leaf", id as u64), on, t)
+            .on_drag(DragTab { id, label: dragged }, |drag, _, _, cx| ghost(&drag.label, cx))
             .py(px(2.))
             .text_size(fs(11.5))
             .text_color(if on { t.text } else { t.muted })

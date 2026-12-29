@@ -98,7 +98,20 @@ CREATE TABLE grp (
 ALTER TABLE tab ADD COLUMN grp_id INTEGER REFERENCES grp(id) ON DELETE SET NULL;
 "#;
 
-const MIGRATIONS: &[&str] = &[SCHEMA_V1, SCHEMA_V2];
+/// Where a tab sits on its strip. Without a column the order is the order rows were
+/// inserted, so a strip dragged into shape goes back to chronological at the next launch —
+/// and a dragged order that does not survive a quit is not an order, it is a hint.
+const SCHEMA_V3: &str = r#"
+ALTER TABLE tab ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;
+"#;
+
+/// The same for the rail's rows. Groups were listed by id, which reads as "oldest first"
+/// and cannot be changed — so the list had an order nobody chose.
+const SCHEMA_V4: &str = r#"
+ALTER TABLE grp ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;
+"#;
+
+const MIGRATIONS: &[&str] = &[SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4];
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
