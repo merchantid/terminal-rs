@@ -215,19 +215,6 @@ impl Workspace {
             }
             list.push(div().h(px(1.)).my_2().bg(t.border).into_any_element());
         }
-        if query.is_empty() {
-            list.push(
-                row("group-new", false, t)
-                    .text_size(fs(12.))
-                    .text_color(t.muted)
-                    .child(icon("plus").size_3())
-                    .child("New group")
-                    .child(div().flex_1())
-                    .child(div().text_size(fs(10.5)).text_color(t.faint).child("⌘N"))
-                    .on_click(cx.listener(|this, _, window, cx| this.new_group(window, cx)))
-                    .into_any_element(),
-            );
-        }
         if shown.is_empty() {
             list.push(empty(if query.is_empty() { "No groups yet." } else { "No matching groups." }, t).into_any_element());
         }

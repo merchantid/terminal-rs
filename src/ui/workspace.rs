@@ -829,6 +829,7 @@ impl Workspace {
                         .when(self.future.is_empty(), |el| el.opacity(0.35))
                         .on_click(cx.listener(|this, _, window, cx| this.go_back(true, window, cx))),
                 )
+                .child(bar_button("new-group", "plus", "New group  ⌘N", t).on_click(cx.listener(|this, _, window, cx| this.new_group(window, cx))))
                 .child(div().w(px(1.)).h_4().bg(t.border))
                 .child(track)
                 .child(search)
