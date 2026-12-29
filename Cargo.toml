@@ -1,0 +1,33 @@
+[package]
+name = "terminal-rs"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
+gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
+gpui-component = "1.2.0"
+alacritty_terminal = "0.26.0"
+portable-pty = "0.9.0"
+rusqlite = { version = "0.44", features = ["bundled"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+anyhow = "1"
+memchr = "2"
+async-channel = "2"
+
+[profile.dev]
+debug = "line-tables-only"
+
+# The terminal parser and text shaping are unusable unoptimised; our own code stays fast to rebuild.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
