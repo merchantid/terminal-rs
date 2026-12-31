@@ -12,8 +12,8 @@ use crate::ui::workspace::{item, project_mark, row_button, tip};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Render, ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window, div, px,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -75,6 +75,57 @@ pub fn column_paths(dir: &str, home: &str) -> Vec<String> {
         out.push(format!("{parent}/{part}"));
     }
     out
+}
+
+/// How well a folder name answers what was typed. `None` when it does not answer it at all.
+///
+/// Ported from orbit-lite's `src/shared/fuzzy.ts`: typing is a search, not a prefix, so
+/// `tah` has to reach `marketplace-theme` as well as `el-tahfizh` — and the letters it
+/// matched come back with it, because a ranking nobody can see reads as random order.
+fn rank(name: &str, needle: &str) -> Option<Match> {
+    let wanted: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    if wanted.is_empty() {
+        return Some(Match { tier: 0, score: 0, hits: Vec::new() });
+    }
+    // Byte offset kept alongside the folded char: highlights are byte ranges into the
+    // original name, and folding can change how long a character is.
+    let chars: Vec<(usize, char)> = name.char_indices().map(|(at, c)| (at, c.to_lowercase().next().unwrap_or(c))).collect();
+
+    if chars.len() >= wanted.len() && chars.iter().zip(&wanted).all(|((_, c), w)| c == w) {
+        // Shorter names win among prefix matches: `plan` before `plan-settings`.
+        return Some(Match { tier: 0, score: 1000 - name.len() as i64, hits: chars[..wanted.len()].iter().map(|(at, _)| *at).collect() });
+    }
+
+    let mut hits = Vec::new();
+    let mut score = 0i64;
+    let mut last = usize::MAX;
+    let mut next = 0;
+    for (index, (at, c)) in chars.iter().enumerate() {
+        if next == wanted.len() || *c != wanted[next] {
+            continue;
+        }
+        if last.wrapping_add(1) == index {
+            // Consecutive matches read as a real substring, not a scatter.
+            score += 4;
+        } else if index == 0 || matches!(chars[index - 1].1, ' ' | '-' | '_' | '/' | '.') {
+            // Starting a word is a strong signal — but only when it starts a run, or
+            // `p-l-a-n` would outscore `plan`.
+            score += 3;
+        }
+        score += 1;
+        hits.push(*at);
+        last = index;
+        next += 1;
+    }
+    (next == wanted.len()).then(|| Match { tier: 1, score: score * 100 - name.len() as i64, hits })
+}
+
+struct Match {
+    /// Prefix matches before scattered ones.
+    tier: u8,
+    score: i64,
+    /// Byte offsets of the matched characters, for the highlight.
+    hits: Vec<usize>,
 }
 
 impl OpenPage {
@@ -158,11 +209,14 @@ impl OpenPage {
         self.cache.entry(path.to_string()).or_insert_with(|| projects::list_dir(path))
     }
 
-    /// What the last column shows: the folder's children, narrowed by what was typed.
-    fn visible(&mut self, cx: &gpui::App) -> Vec<DirEntry> {
+    /// What the last column shows: the folder's children, ranked by what was typed, each
+    /// with the byte offsets that matched.
+    fn visible(&mut self, cx: &gpui::App) -> Vec<(DirEntry, Vec<usize>)> {
         let (dir, needle) = self.dir(cx);
-        let needle = needle.to_lowercase();
-        self.entries(&dir).iter().filter(|e| needle.is_empty() || e.name.to_lowercase().contains(&needle)).cloned().collect()
+        let mut ranked: Vec<(DirEntry, Match)> = self.entries(&dir).iter().filter_map(|e| rank(&e.name, &needle).map(|m| (e.clone(), m))).collect();
+        // Stable: with nothing typed every score ties, so the listing keeps its own order.
+        ranked.sort_by(|a, b| a.1.tier.cmp(&b.1.tier).then(b.1.score.cmp(&a.1.score)));
+        ranked.into_iter().map(|(entry, m)| (entry, m.hits)).collect()
     }
 
     fn terminal_at(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -187,7 +241,7 @@ impl OpenPage {
         }
         let shown = self.visible(cx);
         let (dir, needle) = self.dir(cx);
-        let under = shown.get(self.cursor).map(|e| e.path.clone());
+        let under = shown.get(self.cursor).map(|(entry, _)| entry.path.clone());
         let m = event.keystroke.modifiers;
         match event.keystroke.key.as_str() {
             "down" => self.cursor = (self.cursor + 1).min(shown.len().saturating_sub(1)),
@@ -287,7 +341,7 @@ impl OpenPage {
         let h = home_string();
         let width = self.store.read(cx).settings.browse_column_width.clamp(150., 460.);
         let name = if path == h { "~".to_string() } else if path == "/" { "/".to_string() } else { basename(path).to_string() };
-        let entries = if last { self.visible(cx) } else { self.entries(path).clone() };
+        let entries: Vec<(DirEntry, Vec<usize>)> = if last { self.visible(cx) } else { self.entries(path).iter().cloned().map(|e| (e, Vec::new())).collect() };
         let (target, filed): (Option<(i64, String, Vec<String>)>, Vec<String>) = {
             let store = self.store.read(cx);
             (
@@ -319,7 +373,7 @@ impl OpenPage {
         if entries.is_empty() {
             list = list.child(div().px_3().py_2().text_size(fs(12.)).text_color(t.faint).child("Nothing here"));
         }
-        for (index, entry) in entries.into_iter().enumerate() {
+        for (index, (entry, hits)) in entries.into_iter().enumerate() {
             let (go, open, add) = (entry.path.clone(), entry.path.clone(), entry.path.clone());
             let on_path = next == Some(entry.path.as_str());
             let under = last && index == self.cursor;
@@ -336,7 +390,7 @@ impl OpenPage {
                     .text_size(fs(12.5))
                     .map(|el| if under { el.bg(t.active) } else if on_path { el.bg(t.hover) } else { el.hover(|s| s.bg(t.hover)) })
                     .child(if entry.is_git { icon("folder-git-2").size(px(14.)).text_color(t.brand) } else { icon("folder").size(px(14.)).text_color(t.faint) })
-                    .child(div().flex_1().truncate().child(entry.name.clone()))
+                    .child(div().flex_1().truncate().child(lit(&entry.name, &hits, t)))
                     .when(filed.contains(&entry.path), |el| el.child(div().text_size(fs(10.)).text_color(t.faint).child("filed")))
                     .when_some(addable, |el, (project, name)| {
                         el.child(row_button("add-to-project", "folder-plus", &format!("Add to {name}"), t).invisible().group_hover("entry", |s| s.visible()).on_click(cx.listener(
@@ -358,6 +412,16 @@ impl OpenPage {
         }
         div().id(gpui::SharedString::from(format!("column:{path}"))).group("column").flex().flex_col().flex_none().w(px(width)).h_full().border_r_1().border_color(t.border).child(head).child(list)
     }
+}
+
+/// The folder name with the matched letters lit, so the ranking is legible rather than magic.
+fn lit(name: &str, hits: &[usize], t: Tok) -> gpui::AnyElement {
+    if hits.is_empty() {
+        return name.to_string().into_any_element();
+    }
+    let style = HighlightStyle { color: Some(t.brand), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+    let highlights: Vec<_> = hits.iter().map(|at| (*at..at + name[*at..].chars().next().map_or(1, char::len_utf8), style)).collect();
+    StyledText::new(name.to_string()).with_highlights(highlights).into_any_element()
 }
 
 fn home_string() -> String {
@@ -470,7 +534,32 @@ impl Render for OpenPage {
 
 #[cfg(test)]
 mod tests {
-    use super::{column_paths, split_path};
+    use super::{column_paths, rank, split_path};
+
+    fn score(name: &str, needle: &str) -> Option<(u8, i64)> {
+        rank(name, needle).map(|m| (m.tier, m.score))
+    }
+
+    #[test]
+    fn typing_searches_rather_than_prefixes() {
+        // Scattered letters still reach a folder — this is what `contains` used to miss.
+        assert!(rank("marketplace-theme", "tah").is_some());
+        assert_eq!(rank("el-tahfizh", "tah").unwrap().hits, [3, 4, 5]);
+        assert!(rank("el-tahfizh", "zht").is_none(), "out of order is not a match");
+        assert!(rank("el-tahfizh", "TAH").is_some(), "case folded");
+        // Nothing typed matches everything, with nothing lit.
+        assert_eq!(rank("anything", "").unwrap().hits, [] as [usize; 0]);
+    }
+
+    #[test]
+    fn better_answers_rank_first() {
+        // Prefix beats scattered, whatever the scores.
+        assert!(score("tahfizh", "tah").unwrap().0 < score("marketplace-theme", "tah").unwrap().0);
+        // Among prefix matches the shorter name wins.
+        assert!(score("plan", "pla").unwrap().1 > score("plan-settings", "pla").unwrap().1);
+        // Among scattered ones a contiguous run beats a scatter.
+        assert!(score("el-tahfizh-x", "tah").unwrap().1 > score("t-a-h-x", "tah").unwrap().1);
+    }
 
     #[test]
     fn typed_text_splits_into_folder_and_filter() {
