@@ -22,6 +22,7 @@ enum Section {
     General,
     Appearance,
     Shortcuts,
+    About,
 }
 
 /// The text fields, by what they write. One list drives creation, commit and reset.
@@ -85,6 +86,12 @@ pub struct SettingsView {
     store: Entity<Store>,
     section: Section,
     inputs: Vec<(Field, Entity<InputState>)>,
+    /// Asked once, at open: it shells out to `codesign`, which has no business running
+    /// on every frame.
+    self_updates: bool,
+    checking: bool,
+    /// What the last manual check said. `None` until one is asked for.
+    status: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -115,7 +122,15 @@ impl SettingsView {
             })
             .collect();
         subscriptions.push(cx.observe(&store, |_, _, cx| cx.notify()));
-        Self { store, section: Section::General, inputs, _subscriptions: subscriptions }
+        Self {
+            store,
+            section: Section::General,
+            inputs,
+            self_updates: crate::update::self_updates(),
+            checking: false,
+            status: None,
+            _subscriptions: subscriptions,
+        }
     }
 
     fn change(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Settings)) {
@@ -238,6 +253,55 @@ impl SettingsView {
             }))))
     }
 
+    /// Which version is running, and the way to ask for a newer one now rather than
+    /// waiting for the check that happens at launch and every six hours.
+    fn about(&self, t: Tok, cx: &mut Context<Self>) -> Div {
+        let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+        let hint = match (&self.status, self.self_updates) {
+            (Some(status), _) => format!("{version} · {status}"),
+            // A bundle that cannot replace itself must not offer to: `stage` would answer
+            // "nothing new" however old it is.
+            (None, false) => format!("{version} · development build, it does not update itself"),
+            (None, true) => format!("{version} · installs new versions when you quit"),
+        };
+        div().child(heading("About")).child(line(
+            "Terminal",
+            &hint,
+            Button::new("check-update")
+                .small()
+                .outline()
+                .label(if self.checking { "Checking…" } else { "Check for updates" })
+                .disabled(self.checking || !self.self_updates)
+                .on_click(cx.listener(|this, _, _, cx| this.check_now(cx))),
+            t,
+        ))
+    }
+
+    /// The same download the background check does, asked for by hand. It stages the new
+    /// bundle; swapping it in still waits for quit, because a restart ends every shell.
+    fn check_now(&mut self, cx: &mut Context<Self>) {
+        if self.checking {
+            return;
+        }
+        self.checking = true;
+        self.status = None;
+        let dir = self.store.read(cx).dir.clone();
+        cx.spawn(async move |this, cx| {
+            let found = cx.background_executor().spawn(async move { crate::update::stage(&dir) }).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.checking = false;
+                this.status = Some(match found {
+                    Ok(Some(version)) => format!("version {version} downloaded, it installs when you quit").into(),
+                    Ok(None) => "up to date".into(),
+                    Err(error) => format!("could not check: {error}").into(),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn shortcuts(&self, t: Tok) -> Div {
         let extra = [("Select tab 1–9", "⌘1 … ⌘9"), ("Select group 1–9", "⌃1 … ⌃9"), ("Run preset 1–9", "⌘⇧1 … ⌘⇧9")];
         div().child(heading("Shortcuts")).children(SHORTCUTS.iter().map(|(label, _, keys)| (*label, *keys)).chain(extra).map(|(label, keys)| {
@@ -268,7 +332,13 @@ impl Render for SettingsView {
         let t = *cx.global::<Tok>();
         let settings = self.store.read(cx).settings.clone();
         let height = (f32::from(window.viewport_size().height) - 64.).min(480.);
-        let nav = [(Section::General, "General", "sliders-horizontal"), (Section::Appearance, "Appearance", "palette"), (Section::Shortcuts, "Shortcuts", "keyboard")].map(|(value, label, glyph)| {
+        let nav = [
+            (Section::General, "General", "sliders-horizontal"),
+            (Section::Appearance, "Appearance", "palette"),
+            (Section::Shortcuts, "Shortcuts", "keyboard"),
+            (Section::About, "About", "info"),
+        ]
+        .map(|(value, label, glyph)| {
             div()
                 .id(label)
                 .flex()
@@ -290,6 +360,7 @@ impl Render for SettingsView {
             Section::General => self.general(&settings, t, cx).into_any_element(),
             Section::Appearance => self.appearance(&settings, t, cx).into_any_element(),
             Section::Shortcuts => self.shortcuts(t).into_any_element(),
+            Section::About => self.about(t, cx).into_any_element(),
         };
         div()
             .flex()

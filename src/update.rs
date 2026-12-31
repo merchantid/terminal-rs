@@ -49,13 +49,19 @@ fn staged(store: &Path) -> PathBuf {
     store.join("update/new/Terminal.app")
 }
 
-/// Blocking — call it off the main thread. Returns the version now waiting to be applied.
+/// Whether this bundle is one that may replace itself: a release, signed by us.
 ///
-/// Only a released build updates itself: a dev bundle is signed ad hoc, has no team, and
-/// replacing it with a release would silently throw away whatever was just built.
+/// Only a released build updates itself — a dev bundle is signed ad hoc, has no team, and
+/// replacing it with a release would silently throw away whatever was just built. The
+/// About section asks this before it offers to check, because "you are up to date" said to
+/// a dev bundle is a lie.
+pub fn self_updates() -> bool {
+    bundle().and_then(|app| team_of(&app)).as_deref() == Some(TEAM)
+}
+
+/// Blocking — call it off the main thread. Returns the version now waiting to be applied.
 pub fn stage(store: &Path) -> Result<Option<String>> {
-    let Some(app) = bundle() else { return Ok(None) };
-    if team_of(&app).as_deref() != Some(TEAM) {
+    if !self_updates() {
         return Ok(None);
     }
     let json = run(Command::new("/usr/bin/curl").args(["-fsSL", "--max-time", "20", "-A", "terminal-rs", "-H", "Accept: application/vnd.github+json"]).arg(format!("https://api.github.com/repos/{REPO}/releases/latest")))?;
