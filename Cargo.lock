@@ -7174,7 +7174,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-rs"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
